@@ -1,0 +1,21 @@
+[Desktop Entry]
+Version=1.0
+
+Type=Application
+
+Name=Atlas
+GenericName=TerminalEmulator
+
+# The packaged `atlas` command launches the Atlas OSS binary.
+Exec=atlas %U
+StartupWMClass=dev.atlas.Atlas
+
+Keywords=shell;prompt;command;commandline;cmd;
+
+Icon=dev.atlas.Atlas
+
+Categories=System;TerminalEmulator;
+
+Terminal=false
+
+MimeType=x-scheme-handler/atlas;

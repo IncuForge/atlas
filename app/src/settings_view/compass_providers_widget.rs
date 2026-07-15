@@ -1,0 +1,639 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use warpui::elements::{
+    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
+    Hoverable, MainAxisAlignment, MouseStateHandle, ParentElement, Radius, Text,
+};
+use warpui::ui_components::{button::ButtonVariant, components::UiComponent};
+use warpui::{AppContext, Element, SingletonEntity, ViewContext, ViewHandle};
+
+use crate::appearance::Appearance;
+use crate::compass::{CompassCatalogStatus, CompassSessionsModel};
+use crate::editor::{EditorView, SingleLineEditorOptions, TextColors, TextOptions};
+use crate::ui_components::icons::Icon;
+
+use super::ai_page::{AISettingsPageAction, AISettingsPageView};
+use super::settings_page::{SettingsWidget, build_sub_header};
+
+std::thread_local! {
+    static EXPANDED_PROVIDERS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+pub(super) fn toggle_provider(provider: &str) {
+    EXPANDED_PROVIDERS.with(|providers| {
+        let mut providers = providers.borrow_mut();
+        if !providers.insert(provider.to_owned()) {
+            providers.remove(provider);
+        }
+    });
+}
+
+fn is_expanded(provider: &str) -> bool {
+    EXPANDED_PROVIDERS.with(|providers| providers.borrow().contains(provider))
+}
+
+struct ProviderRow {
+    base_url: ViewHandle<EditorView>,
+    api_key: ViewHandle<EditorView>,
+    toggle: MouseStateHandle,
+    save: MouseStateHandle,
+    health: MouseStateHandle,
+    model_buttons: RefCell<HashMap<String, MouseStateHandle>>,
+}
+
+pub(super) struct CompassProvidersWidget {
+    rows: HashMap<String, ProviderRow>,
+}
+
+impl CompassProvidersWidget {
+    pub(super) fn new(ctx: &mut ViewContext<AISettingsPageView>) -> Self {
+        let providers: Vec<_> = {
+            let model = CompassSessionsModel::as_ref(ctx);
+            let mut providers = HashMap::<String, String>::new();
+            for item in model.catalog() {
+                providers
+                    .entry(item.provider.clone())
+                    .or_insert_with(|| item.base_url.clone().unwrap_or_default());
+            }
+            providers
+                .into_iter()
+                .map(|(provider, default_base_url)| {
+                    let config = model.provider_config(&provider);
+                    (provider, default_base_url, config)
+                })
+                .collect()
+        };
+        let mut rows = HashMap::new();
+        for (provider, default_base_url, config) in providers {
+            let base_url = editor(
+                config.base_url.as_deref().unwrap_or_default(),
+                if default_base_url.is_empty() {
+                    "Default Pi endpoint"
+                } else {
+                    &default_base_url
+                },
+                false,
+                ctx,
+            );
+            let api_key = editor(
+                "",
+                if config.api_key_configured {
+                    "API key configured — enter a new key to replace it"
+                } else {
+                    "API key"
+                },
+                true,
+                ctx,
+            );
+            rows.insert(
+                provider,
+                ProviderRow {
+                    base_url,
+                    api_key,
+                    toggle: MouseStateHandle::default(),
+                    save: MouseStateHandle::default(),
+                    health: MouseStateHandle::default(),
+                    model_buttons: RefCell::new(HashMap::new()),
+                },
+            );
+        }
+        Self { rows }
+    }
+}
+
+impl SettingsWidget for CompassProvidersWidget {
+    type View = AISettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "compass pi providers models api key base url endpoint health"
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let model = CompassSessionsModel::as_ref(app);
+        let selected_model = model
+            .selected_model()
+            .map(|selected| (selected.provider.clone(), selected.id.clone()));
+        let mut column = Flex::column()
+            .with_child(build_sub_header(appearance, "Pi Providers", None).finish())
+            .with_child(body(
+                "Providers and model catalogs come from the installed Pi agent. Atlas writes endpoint overrides and credentials to Pi's own configuration files.",
+                appearance,
+            ));
+
+        match model.catalog_status() {
+            CompassCatalogStatus::NotLoaded | CompassCatalogStatus::Loading => {
+                column.add_child(muted("Loading Pi's provider catalog…", appearance));
+            }
+            CompassCatalogStatus::Failed => {
+                column.add_child(muted(
+                    model
+                        .catalog_error()
+                        .unwrap_or("Pi's provider catalog could not be loaded"),
+                    appearance,
+                ));
+            }
+            CompassCatalogStatus::Ready => {
+                let mut providers = BTreeMap::<&str, Vec<_>>::new();
+                for item in model.catalog() {
+                    providers.entry(&item.provider).or_default().push(item);
+                }
+                let mut providers: Vec<_> = providers.into_iter().collect();
+                providers.sort_by_key(|(provider, models)| {
+                    (
+                        !models
+                            .iter()
+                            .any(|item| model.is_model_available(&item.provider, &item.id)),
+                        provider.to_string(),
+                    )
+                });
+                let active_provider_count = providers
+                    .iter()
+                    .filter(|(_, models)| {
+                        models
+                            .iter()
+                            .any(|item| model.is_model_available(&item.provider, &item.id))
+                    })
+                    .count();
+                let active_model_count = model
+                    .catalog()
+                    .iter()
+                    .filter(|item| model.is_model_available(&item.provider, &item.id))
+                    .count();
+                column.add_child(
+                    Container::new(muted(
+                        format!(
+                            "{} providers  ·  {} connected  ·  {} active models",
+                            providers.len(),
+                            active_provider_count,
+                            active_model_count
+                        ),
+                        appearance,
+                    ))
+                    .with_margin_top(8.)
+                    .with_margin_bottom(14.)
+                    .finish(),
+                );
+                for (provider, mut models) in providers {
+                    models.sort_by(|left, right| left.name.cmp(&right.name));
+                    let Some(row) = self.rows.get(provider) else {
+                        continue;
+                    };
+                    let configured = models
+                        .iter()
+                        .any(|item| model.is_model_available(&item.provider, &item.id));
+                    column.add_child(render_provider_summary(
+                        provider,
+                        models.len(),
+                        configured,
+                        subscription_plan(provider).or_else(|| {
+                            (provider == "anthropic"
+                                && model.provider_config(provider).oauth_configured)
+                                .then_some("Claude Pro or Max")
+                        }),
+                        is_expanded(provider),
+                        row.toggle.clone(),
+                        appearance,
+                    ));
+                    if is_expanded(provider) {
+                        column.add_child(render_provider(
+                            provider,
+                            &models,
+                            row,
+                            selected_model.as_ref(),
+                            model,
+                            appearance,
+                        ));
+                    }
+                }
+            }
+        }
+        column.finish()
+    }
+}
+
+fn render_provider_summary(
+    provider: &str,
+    model_count: usize,
+    configured: bool,
+    subscription: Option<&str>,
+    expanded: bool,
+    mouse_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let provider_id = provider.to_owned();
+    let provider_name = provider_display_name(provider);
+    let status_label = if configured {
+        if subscription.is_some() {
+            "Subscription connected"
+        } else {
+            "Connected"
+        }
+    } else if subscription.is_some() {
+        "Sign in with Pi"
+    } else {
+        "Needs setup"
+    }
+    .to_owned();
+    let model_label = format!(
+        "{}  ·  {} {}",
+        provider,
+        model_count,
+        if model_count == 1 { "model" } else { "models" }
+    );
+    let theme = appearance.theme();
+    let hoverable = Hoverable::new(mouse_state, move |state| {
+        let icon_color = if configured {
+            theme.accent()
+        } else {
+            theme.disabled_ui_text_color()
+        };
+        let icon = ConstrainedBox::new(Icon::Cloud.to_warpui_icon(icon_color).finish())
+            .with_width(18.)
+            .with_height(18.)
+            .finish();
+        let status = Container::new(
+            Text::new_inline(
+                status_label.clone(),
+                appearance.ui_font_family(),
+                appearance.ui_font_size(),
+            )
+            .with_color(icon_color.into())
+            .finish(),
+        )
+        .with_horizontal_padding(8.)
+        .with_vertical_padding(4.)
+        .with_background(theme.surface_3())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(12.)))
+        .finish();
+        let chevron = ConstrainedBox::new(
+            if expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            }
+            .to_warpui_icon(theme.disabled_ui_text_color())
+            .finish(),
+        )
+        .with_width(16.)
+        .with_height(16.)
+        .finish();
+        Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Container::new(icon)
+                        .with_uniform_padding(8.)
+                        .with_background(theme.surface_3())
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                        .with_margin_right(10.)
+                        .finish(),
+                )
+                .with_child(
+                    Expanded::new(
+                        1.,
+                        Flex::column()
+                            .with_child(body(provider_name.clone(), appearance))
+                            .with_child(muted(model_label.clone(), appearance))
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .with_child(status)
+                .with_child(Container::new(chevron).with_margin_left(10.).finish())
+                .finish(),
+        )
+        .with_uniform_padding(10.)
+        .with_background(if state.is_hovered() || state.is_clicked() {
+            theme.surface_2()
+        } else {
+            theme.surface_1()
+        })
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+        .with_margin_bottom(8.)
+        .finish()
+    })
+    .on_click(move |ctx, _, _| {
+        ctx.dispatch_typed_action(AISettingsPageAction::TogglePiProvider(provider_id.clone()));
+    });
+    hoverable.finish()
+}
+
+fn provider_display_name(provider: &str) -> String {
+    provider
+        .split('-')
+        .map(|word| match word {
+            "ai" => "AI".to_owned(),
+            "openai" => "OpenAI".to_owned(),
+            "xai" => "xAI".to_owned(),
+            "zai" => "Z.AI".to_owned(),
+            "github" => "GitHub".to_owned(),
+            "lmstudio" => "LM Studio".to_owned(),
+            "opencode" => "OpenCode".to_owned(),
+            "openrouter" => "OpenRouter".to_owned(),
+            "deepseek" => "DeepSeek".to_owned(),
+            "huggingface" => "Hugging Face".to_owned(),
+            "cloudflare" => "Cloudflare".to_owned(),
+            "cn" => "China".to_owned(),
+            "ams" => "Amsterdam".to_owned(),
+            "sgp" => "Singapore".to_owned(),
+            word => {
+                let mut characters = word.chars();
+                characters
+                    .next()
+                    .map(|first| first.to_uppercase().collect::<String>() + characters.as_str())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn subscription_plan(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai-codex" => Some("ChatGPT Plus or Pro"),
+        "github-copilot" => Some("GitHub Copilot"),
+        _ => None,
+    }
+}
+
+fn render_provider(
+    provider: &str,
+    models: &[&compass_core::CompassModelInfo],
+    row: &ProviderRow,
+    selected_model: Option<&(String, String)>,
+    model: &CompassSessionsModel,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let base_url = row.base_url.clone();
+    let api_key = row.api_key.clone();
+    let provider_for_save = provider.to_owned();
+    let save = appearance
+        .ui_builder()
+        .button(ButtonVariant::Accent, row.save.clone())
+        .with_centered_text_label("Save".to_owned())
+        .build()
+        .on_click(move |ctx, app, _| {
+            ctx.dispatch_typed_action(AISettingsPageAction::SavePiProvider {
+                provider: provider_for_save.clone(),
+                base_url: base_url.as_ref(app).buffer_text(app),
+                api_key: api_key.as_ref(app).buffer_text(app),
+            });
+        })
+        .finish();
+    let first_model = models
+        .first()
+        .map(|model| model.id.clone())
+        .unwrap_or_default();
+    let health = appearance
+        .ui_builder()
+        .button(ButtonVariant::Secondary, row.health.clone())
+        .with_centered_text_label(if subscription_plan(provider).is_some() {
+            "Check connection".to_owned()
+        } else {
+            "API health".to_owned()
+        })
+        .build()
+        .on_click({
+            let provider = provider.to_owned();
+            move |ctx, _, _| {
+                ctx.dispatch_typed_action(AISettingsPageAction::CheckPiProviderHealth {
+                    provider: provider.clone(),
+                    model_id: first_model.clone(),
+                });
+            }
+        })
+        .finish();
+
+    let mut content = if let Some(plan) = subscription_plan(provider) {
+        Flex::column()
+            .with_child(body("Subscription authentication", appearance))
+            .with_child(muted(
+                if model.provider_config(provider).oauth_configured {
+                    format!(
+                        "Connected through {plan} OAuth. Pi owns and refreshes the credentials; Atlas only reads the connection state."
+                    )
+                } else {
+                    format!(
+                        "This is not an API-key provider. Open Pi in a terminal, run /login, and choose {plan}; Atlas will pick up the OAuth session."
+                    )
+                },
+                appearance,
+            ))
+            .with_child(
+                Flex::row()
+                    .with_main_axis_alignment(MainAxisAlignment::End)
+                    .with_child(health)
+                    .finish(),
+            )
+    } else {
+        let mut connection = Flex::column()
+            .with_child(body("Connection settings", appearance))
+            .with_child(muted(
+                "Leave the endpoint empty to use Pi's default. API keys are stored in Pi's auth.json.",
+                appearance,
+            ));
+        if provider == "anthropic" {
+            connection.add_child(muted(
+                "Anthropic also supports Claude Pro/Max OAuth through Pi's /login; subscription usage may be billed as extra usage by Anthropic.",
+                appearance,
+            ));
+        }
+        connection
+            .with_child(label("Base URL override", appearance))
+            .with_child(ChildView::new(&row.base_url).finish())
+            .with_child(label("API key", appearance))
+            .with_child(ChildView::new(&row.api_key).finish())
+            .with_child(
+                Flex::row()
+                    .with_main_axis_alignment(MainAxisAlignment::End)
+                    .with_child(health)
+                    .with_child(Container::new(save).with_margin_left(8.).finish())
+                    .finish(),
+            )
+    };
+    if let Some(message) = model.provider_message(provider) {
+        content.add_child(muted(message, appearance));
+    }
+    let active_models = models
+        .iter()
+        .filter(|item| model.is_model_available(&item.provider, &item.id))
+        .count();
+    content.add_child(
+        Container::new(body(
+            format!(
+                "Model catalog  ·  {active_models} active of {}",
+                models.len()
+            ),
+            appearance,
+        ))
+        .with_border(Border::top(1.).with_border_fill(appearance.theme().outline()))
+        .with_padding_top(14.)
+        .with_margin_top(14.)
+        .with_margin_bottom(8.)
+        .finish(),
+    );
+    for item in models {
+        let available = model.is_model_available(&item.provider, &item.id);
+        let selected = selected_model
+            .is_some_and(|(selected_provider, id)| selected_provider == provider && id == &item.id);
+        let key = format!("{provider}/{}", item.id);
+        let state = row
+            .model_buttons
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .clone();
+        let mut button = appearance
+            .ui_builder()
+            .button(
+                if selected {
+                    ButtonVariant::Accent
+                } else {
+                    ButtonVariant::Secondary
+                },
+                state,
+            )
+            .with_centered_text_label(if selected { "Selected" } else { "Use model" }.to_owned());
+        if !available {
+            button = button.disabled();
+        }
+        let action = AISettingsPageAction::SetCompassDefaultModel {
+            provider: item.provider.clone(),
+            model_id: item.id.clone(),
+        };
+        let details = format!(
+            "{} · {} · {}{}",
+            item.id,
+            item.api,
+            if available {
+                "active"
+            } else {
+                "requires credentials"
+            },
+            item.context_window
+                .map(|value| format!(" · {value} context"))
+                .unwrap_or_default(),
+        );
+        content.add_child(
+            Container::new(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Expanded::new(
+                            1.,
+                            Flex::column()
+                                .with_child(body(&item.name, appearance))
+                                .with_child(muted(details, appearance))
+                                .finish(),
+                        )
+                        .finish(),
+                    )
+                    .with_child(
+                        button
+                            .build()
+                            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                            .finish(),
+                    )
+                    .finish(),
+            )
+            .with_background(appearance.theme().surface_2())
+            .with_uniform_padding(8.)
+            .with_margin_bottom(4.)
+            .finish(),
+        );
+    }
+    Container::new(content.finish())
+        .with_background(appearance.theme().surface_1())
+        .with_uniform_padding(14.)
+        .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+        .with_margin_bottom(12.)
+        .finish()
+}
+
+fn editor(
+    initial: &str,
+    placeholder: &str,
+    password: bool,
+    ctx: &mut ViewContext<AISettingsPageView>,
+) -> ViewHandle<EditorView> {
+    let initial = initial.to_owned();
+    let placeholder = placeholder.to_owned();
+    ctx.add_typed_action_view(move |ctx| {
+        let appearance = Appearance::handle(ctx).as_ref(ctx);
+        let mut editor = EditorView::single_line(
+            SingleLineEditorOptions {
+                is_password: password,
+                clear_selections_on_blur: true,
+                text: TextOptions {
+                    font_size_override: Some(appearance.ui_font_size()),
+                    font_family_override: Some(appearance.monospace_font_family()),
+                    text_colors_override: Some(TextColors {
+                        default_color: appearance.theme().active_ui_text_color(),
+                        disabled_color: appearance.theme().disabled_ui_text_color(),
+                        hint_color: appearance.theme().disabled_ui_text_color(),
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ctx,
+        );
+        editor.set_placeholder_text(placeholder, ctx);
+        if !initial.is_empty() {
+            editor.set_buffer_text(&initial, ctx);
+        }
+        editor
+    })
+}
+
+fn label(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element> {
+    Container::new(body(message, appearance))
+        .with_margin_top(10.)
+        .with_margin_bottom(3.)
+        .finish()
+}
+
+fn body(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element> {
+    Text::new(
+        message.into(),
+        appearance.ui_font_family(),
+        appearance.ui_font_size(),
+    )
+    .soft_wrap(true)
+    .finish()
+}
+
+fn muted(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element> {
+    Text::new(
+        message.into(),
+        appearance.ui_font_family(),
+        appearance.ui_font_size(),
+    )
+    .soft_wrap(true)
+    .with_color(appearance.theme().disabled_ui_text_color().into())
+    .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subscription_plan;
+
+    #[test]
+    fn only_oauth_only_providers_hide_the_api_key_form() {
+        assert_eq!(
+            subscription_plan("openai-codex"),
+            Some("ChatGPT Plus or Pro")
+        );
+        assert_eq!(subscription_plan("github-copilot"), Some("GitHub Copilot"));
+        assert_eq!(subscription_plan("anthropic"), None);
+        assert_eq!(subscription_plan("openai"), None);
+    }
+}

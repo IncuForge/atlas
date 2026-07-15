@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Atlas Issue Search
+    url: https://github.com/incuforge/atlas/issues?q=is%3Aissue+sort%3Areactions-%2B1-desc
+    about: Search existing Atlas bugs and feature requests before opening a new one.
+  - name: Atlas README
+    url: https://github.com/incuforge/atlas#readme
+    about: Pi setup, supported providers, and core features of Atlas.
+  - name: Atlas Docs
+    url: https://github.com/incuforge/atlas/tree/main/docs
+    about: Architecture notes, upstream-sync plan, and design docs in the repo.
+  - name: Upstream projects
+    url: https://github.com/zerx-lab/zap
+    about: Atlas is an independent fork of Zap and Warp; upstream projects are linked for reference.

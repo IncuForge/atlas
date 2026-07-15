@@ -1,0 +1,47 @@
+name: Atlas Builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CHANNEL: oss
+
+jobs:
+  check:
+    name: Check (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            runner: macos-15
+            target_os: macos
+            command: script/bundle --check-only --channel oss --arch aarch64 --selfsign
+          - name: Windows
+            runner: windows-latest
+            target_os: windows
+            command: script/bundle -Channel oss -check-only --arch x64
+          - name: Linux
+            runner: ubuntu-22.04
+            target_os: linux
+            command: script/bundle --check-only --channel oss --arch x86_64 --packages appimage,deb
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: ./.github/actions/prepare_environment
+        with:
+          target_os: ${{ matrix.target_os }}
+          is_self_hosted: false
+
+      - name: Check Atlas
+        shell: bash
+        run: ${{ matrix.command }}

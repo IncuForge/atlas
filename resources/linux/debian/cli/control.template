@@ -1,0 +1,12 @@
+Package: @@PACKAGE_NAME@@
+Version: @@VERSION@@
+Section: devel
+Depends: zlib1g
+Priority: optional
+Architecture: @@ARCH@@
+Maintainer: Atlas Maintainers <atlas-maintainers@localhost>
+Homepage: https://github.com/incuforge/atlas
+Replaces: warp-cli (<< @@VERSION@@)
+Conflicts: warp-cli (<< @@VERSION@@)
+Description: Atlas CLI — command-line companion for the Atlas terminal workspace
+ Atlas is forked from Zap and Warp and uses Pi as its external coding-agent runtime.

@@ -1,0 +1,69 @@
+use std::path::Path;
+
+use std::time::SystemTime;
+
+use super::{CompassRuntime, configure_search_backend, parse_stored_session};
+
+#[test]
+fn blank_search_credential_preserves_the_existing_key() {
+    let mut search = serde_json::json!({
+        "backends": {
+            "serper": { "enabled": false, "apiKey": "SERPER_API_KEY" }
+        }
+    });
+
+    configure_search_backend(&mut search, "serper", Some("apiKey"), "").unwrap();
+
+    assert_eq!(search["backends"]["serper"]["enabled"], true);
+    assert_eq!(search["backends"]["serper"]["apiKey"], "SERPER_API_KEY");
+}
+
+#[test]
+fn search_backend_uses_the_provider_specific_credential_field() {
+    let mut search = serde_json::json!({});
+
+    configure_search_backend(
+        &mut search,
+        "searxng",
+        Some("instanceUrl"),
+        "http://localhost:8888",
+    )
+    .unwrap();
+
+    assert_eq!(search["backends"]["searxng"]["enabled"], true);
+    assert_eq!(
+        search["backends"]["searxng"]["instanceUrl"],
+        "http://localhost:8888"
+    );
+}
+
+#[test]
+fn explicit_binary_is_used_for_probe_and_launch() {
+    let runtime = CompassRuntime::with_binary("/opt/pi/bin/pi");
+
+    assert_eq!(runtime.pi_binary(), Path::new("/opt/pi/bin/pi"));
+}
+
+#[test]
+fn reads_pi_session_metadata_without_changing_the_session() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("session.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"pi-session\",\"timestamp\":\"2026-07-15T00:00:00Z\",\"cwd\":\"/tmp/project\"}\n",
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-07-15T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Continue this work\"}],\"timestamp\":1}}\n",
+            "{\"type\":\"session_info\",\"id\":\"b\",\"parentId\":\"a\",\"timestamp\":\"2026-07-15T00:00:02Z\",\"name\":\"Named session\"}\n"
+        ),
+    )
+    .expect("write fixture");
+
+    let session =
+        parse_stored_session(path.clone(), SystemTime::UNIX_EPOCH).expect("valid Pi session");
+    assert_eq!(session.path, path);
+    assert_eq!(session.id, "pi-session");
+    assert_eq!(session.working_directory, Path::new("/tmp/project"));
+    assert_eq!(session.name.as_deref(), Some("Named session"));
+    assert_eq!(session.first_message, "Continue this work");
+    assert_eq!(session.message_count, 1);
+}
