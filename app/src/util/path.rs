@@ -11,7 +11,22 @@ use itertools::Itertools as _;
 pub fn file_exists_and_is_executable(path: &Path) -> bool {
     // We need to check that the file exists, as the `is_executable` crate doesn't validate this on
     // Windows.
-    path.is_file() && path.is_executable()
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    if path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            ["com", "exe", "bat", "cmd"]
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+        })
+    {
+        return true;
+    }
+    path.is_executable()
 }
 
 /// Resolves `command` into an executable path, matching the shell's search behavior.
@@ -39,12 +54,37 @@ pub fn resolve_executable_in_path<'a>(command: &'a str, path_env: &OsStr) -> Opt
         return file_exists_and_is_executable(path).then_some(Cow::Borrowed(path));
     }
     for path_dir in env::split_paths(path_env).unique() {
-        let resolved = path_dir.join(command);
-        if file_exists_and_is_executable(&resolved) {
-            return Some(Cow::Owned(resolved));
+        for candidate in executable_candidates(&path_dir, command) {
+            if file_exists_and_is_executable(&candidate) {
+                return Some(Cow::Owned(candidate));
+            }
         }
     }
     None
+}
+
+fn executable_candidates(path_dir: &Path, command: &str) -> Vec<std::path::PathBuf> {
+    let candidate = path_dir.join(command);
+    #[cfg(not(windows))]
+    return vec![candidate];
+
+    #[cfg(windows)]
+    {
+        if candidate.extension().is_some() {
+            return vec![candidate];
+        }
+        let extensions = env::var_os("PATHEXT")
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        std::iter::once(candidate.clone())
+            .chain(
+                extensions
+                    .to_string_lossy()
+                    .split(';')
+                    .filter(|extension| !extension.is_empty())
+                    .map(|extension| path_dir.join(format!("{command}{extension}"))),
+            )
+            .collect()
+    }
 }
 
 #[cfg(test)]

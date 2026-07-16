@@ -1499,9 +1499,6 @@ fn initialize_app(
     // 注册 CLI agent 安装状态 model（后台异步扫描 PATH，完成后自动同步 per-agent 设置）
     ctx.add_singleton_model(crate::terminal::cli_agent::CLIAgentInstallModel::new);
 
-    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-    compass::init(ctx);
-
     let display_count = ctx.windows().display_count();
     ctx.add_singleton_model(|_| DisplayCount(display_count));
 
@@ -1681,6 +1678,9 @@ fn initialize_app(
         ctx.add_singleton_model(LocalShellState::new);
         ctx.add_singleton_model(system::SystemInfo::new);
     }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    compass::init(ctx);
 
     // Add a singleton model that holds the current prompt configuration.
     ctx.add_singleton_model(Prompt::new);

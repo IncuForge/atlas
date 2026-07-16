@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -11,11 +12,14 @@ use compass_core::{
 };
 use pi_rpc::{PiCompatibility, PiLaunchOptions, PiRuntimeProbe, ProcessError, RequestId};
 
+use crate::util::path::resolve_executable_in_path;
+
 const PI_BINARY_ENVIRONMENT_VARIABLE: &str = "ATLAS_PI_BINARY";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CompassRuntime {
     pi_binary: PathBuf,
+    path_env: Option<OsString>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,14 +73,33 @@ impl CompassRuntime {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("pi"));
-        Self { pi_binary }
+        Self {
+            pi_binary,
+            path_env: env::var_os("PATH"),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn with_binary(pi_binary: impl Into<PathBuf>) -> Self {
         Self {
             pi_binary: pi_binary.into(),
+            path_env: None,
         }
+    }
+
+    pub(crate) fn with_search_path(mut self, path_env: Option<String>) -> Self {
+        self.path_env = path_env.map(OsString::from).or_else(|| env::var_os("PATH"));
+        if is_bare_command(&self.pi_binary) {
+            if let Some(path) = self.path_env.as_deref() {
+                if let Some(binary) = resolve_executable_in_path(
+                    self.pi_binary.to_string_lossy().as_ref(),
+                    path,
+                ) {
+                    self.pi_binary = binary.into_owned();
+                }
+            }
+        }
+        self
     }
 
     pub(crate) fn pi_binary(&self) -> &Path {
@@ -279,9 +302,12 @@ impl CompassRuntime {
     }
 
     pub(crate) async fn install_package(&self, source: String) -> Result<String, String> {
-        let output = command::r#async::Command::new(&self.pi_binary)
-            .arg("install")
-            .arg(&source)
+        let mut command = command::r#async::Command::new(&self.pi_binary);
+        command.arg("install").arg(&source);
+        if let Some(path) = &self.path_env {
+            command.env("PATH", path);
+        }
+        let output = command
             .output()
             .await
             .map_err(|error| format!("Could not start Pi package installer: {error}"))?;
@@ -321,7 +347,8 @@ impl CompassRuntime {
         provider: String,
         model_id: String,
     ) -> Result<String, String> {
-        let output = command::r#async::Command::new(&self.pi_binary)
+        let mut command = command::r#async::Command::new(&self.pi_binary);
+        command
             .arg("--print")
             .arg("--no-session")
             .arg("--no-approve")
@@ -329,7 +356,11 @@ impl CompassRuntime {
             .arg(&provider)
             .arg("--model")
             .arg(&model_id)
-            .arg("Reply with OK.")
+            .arg("Reply with OK.");
+        if let Some(path) = &self.path_env {
+            command.env("PATH", path);
+        }
+        let output = command
             .output()
             .await
             .map_err(|error| format!("Could not start Pi: {error}"))?;
@@ -346,28 +377,27 @@ impl CompassRuntime {
     }
 
     async fn load_builtin_models(&self) -> Result<Vec<CompassModelInfo>, String> {
-        let launcher = resolve_executable(&self.pi_binary)
+        let launcher = self.resolve_executable(&self.pi_binary)
             .ok_or_else(|| "Could not locate the installed Pi executable".to_owned())?;
-        let node = launcher
-            .parent()
-            .map(|directory| directory.join("node"))
-            .filter(|candidate| candidate.is_file())
+        let node = self
+            .resolve_executable(Path::new("node"))
             .unwrap_or_else(|| PathBuf::from("node"));
-        let executable = fs::canonicalize(launcher).map_err(|error| error.to_string())?;
-        let package_root = executable
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| "Could not locate Pi's package directory".to_owned())?;
+        let package_root = pi_package_root(&launcher)?;
         let catalog = package_root.join("node_modules/@earendil-works/pi-ai/dist/providers/all.js");
         if !catalog.is_file() {
             return Err("This Pi installation does not expose its built-in catalog".to_owned());
         }
         let script = "const m=await import(process.argv[1]);console.log(JSON.stringify(m.getBuiltinProviders().flatMap(p=>m.getBuiltinModels(p))))";
-        let output = command::r#async::Command::new(node)
+        let mut command = command::r#async::Command::new(node);
+        command
             .arg("--input-type=module")
             .arg("-e")
             .arg(script)
-            .arg(catalog)
+            .arg(catalog);
+        if let Some(path) = &self.path_env {
+            command.env("PATH", path);
+        }
+        let output = command
             .output()
             .await
             .map_err(|error| format!("Could not read Pi's built-in catalog: {error}"))?;
@@ -380,9 +410,20 @@ impl CompassRuntime {
     fn launch_options(&self, working_directory: Option<&Path>) -> PiLaunchOptions {
         PiLaunchOptions {
             binary: self.pi_binary.clone(),
+            path_env: self.path_env.clone(),
             working_directory: working_directory.map(Path::to_path_buf),
             ..PiLaunchOptions::default()
         }
+    }
+
+    fn resolve_executable(&self, binary: &Path) -> Option<PathBuf> {
+        if !is_bare_command(binary) {
+            return binary.is_file().then(|| binary.to_path_buf());
+        }
+        self.path_env.as_deref().and_then(|path| {
+            resolve_executable_in_path(binary.to_string_lossy().as_ref(), path)
+                .map(|binary| binary.into_owned())
+        })
     }
 }
 
@@ -390,15 +431,36 @@ pub(crate) fn model_key(provider: &str, model_id: &str) -> String {
     format!("{provider}/{model_id}")
 }
 
-fn resolve_executable(binary: &Path) -> Option<PathBuf> {
-    if binary.components().count() > 1 {
-        return Some(binary.to_path_buf());
+fn is_bare_command(binary: &Path) -> bool {
+    binary
+        .parent()
+        .is_none_or(|parent| parent.as_os_str().is_empty())
+}
+
+fn pi_package_root(launcher: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    if launcher
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd")
+                || extension.eq_ignore_ascii_case("bat")
+                || extension.eq_ignore_ascii_case("ps1")
+        })
+    {
+        return launcher
+            .parent()
+            .map(|directory| directory.join("node_modules/@earendil-works/pi-coding-agent"))
+            .filter(|directory| directory.is_dir())
+            .ok_or_else(|| "Could not locate Pi's package directory".to_owned());
     }
-    env::var_os("PATH").and_then(|path| {
-        env::split_paths(&path)
-            .map(|directory| directory.join(binary))
-            .find(|candidate| candidate.is_file())
-    })
+
+    let executable = fs::canonicalize(launcher).map_err(|error| error.to_string())?;
+    executable
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Could not locate Pi's package directory".to_owned())
 }
 
 pub(crate) fn agent_dir() -> PathBuf {

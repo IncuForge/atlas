@@ -15,6 +15,8 @@ use warpui::r#async::executor::BackgroundTask;
 use warpui::{Entity, ModelContext, SingletonEntity};
 
 use crate::ai::agent::{api, conversation::AIConversationId};
+#[cfg(feature = "local_tty")]
+use crate::terminal::local_shell::LocalShellState;
 
 use super::response::{CompassResponseBridge, CompassResponseStart};
 use super::runtime::{
@@ -222,13 +224,27 @@ impl CompassSessionsModel {
             return;
         }
         self.runtime_checking = true;
-        let runtime = self.runtime.clone();
+        let runtime = CompassRuntime::from_environment();
+        #[cfg(feature = "local_tty")]
+        let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
+            shell_state.get_interactive_path_env_var(ctx)
+        });
+        #[cfg(not(feature = "local_tty"))]
+        let path_future =
+            futures::FutureExt::boxed(futures::future::ready(None::<Option<String>>));
         ctx.spawn(
-            async move { runtime.inspect().await },
-            |model, status, ctx| {
+            async move {
+                let runtime = runtime.with_search_path(path_future.await);
+                let status = runtime.inspect().await;
+                (runtime, status)
+            },
+            |model, (runtime, status), ctx| {
                 model.runtime_checking = false;
+                model.runtime = runtime;
                 model.runtime_status = Some(status);
                 ctx.emit(CompassSessionsEvent::RuntimeStatusUpdated);
+                model.refresh_catalog(ctx);
+                model.refresh_commands(ctx);
                 ctx.notify();
             },
         );
@@ -610,7 +626,6 @@ impl CompassSessionsModel {
     pub(crate) fn retry_catalog(&mut self, ctx: &mut ModelContext<Self>) {
         self.catalog_status = CompassCatalogStatus::NotLoaded;
         self.refresh_runtime_status(ctx);
-        self.refresh_catalog(ctx);
     }
 
     pub(crate) fn session_state(

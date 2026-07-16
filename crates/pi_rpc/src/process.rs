@@ -38,6 +38,7 @@ pub struct PiRuntimeProbe {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PiLaunchOptions {
     pub binary: PathBuf,
+    pub path_env: Option<OsString>,
     pub working_directory: Option<PathBuf>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -51,6 +52,7 @@ impl Default for PiLaunchOptions {
     fn default() -> Self {
         Self {
             binary: PathBuf::from("pi"),
+            path_env: None,
             working_directory: None,
             provider: None,
             model: None,
@@ -87,8 +89,12 @@ impl PiLaunchOptions {
     }
 
     pub async fn probe(&self) -> Result<PiRuntimeProbe, ProcessError> {
-        let output = command::r#async::Command::new(&self.binary)
-            .arg("--version")
+        let mut command = command::r#async::Command::new(&self.binary);
+        command.arg("--version");
+        if let Some(path) = &self.path_env {
+            command.env("PATH", path);
+        }
+        let output = command
             .output()
             .await
             .map_err(|source| ProcessError::Spawn {
@@ -210,6 +216,9 @@ impl PiProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(path) = &options.path_env {
+            command.env("PATH", path);
+        }
         if let Some(directory) = &options.working_directory {
             command.current_dir(directory);
         }

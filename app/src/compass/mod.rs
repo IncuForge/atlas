@@ -12,7 +12,5 @@ pub(crate) fn init(ctx: &mut AppContext) {
     let model = ctx.add_singleton_model(CompassSessionsModel::new);
     model.update(ctx, |model, ctx| {
         model.refresh_runtime_status(ctx);
-        model.refresh_catalog(ctx);
-        model.refresh_commands(ctx);
     });
 }

@@ -58,6 +58,23 @@ fn explicit_binary_is_used_for_probe_and_launch() {
     assert_eq!(runtime.pi_binary(), Path::new("/opt/pi/bin/pi"));
 }
 
+#[cfg(unix)]
+#[test]
+fn resolves_pi_from_the_supplied_login_shell_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let pi = directory.path().join("pi");
+    std::fs::write(&pi, "#!/bin/sh\nexit 0\n").expect("Pi fixture");
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755))
+        .expect("executable Pi fixture");
+
+    let runtime = CompassRuntime::with_binary("pi")
+        .with_search_path(Some(directory.path().to_string_lossy().into_owned()));
+
+    assert_eq!(runtime.pi_binary(), pi);
+}
+
 #[test]
 fn reads_pi_session_metadata_without_changing_the_session() {
     let directory = tempfile::tempdir().expect("temporary directory");
