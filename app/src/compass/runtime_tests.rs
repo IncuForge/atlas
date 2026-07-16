@@ -2,7 +2,21 @@ use std::path::Path;
 
 use std::time::SystemTime;
 
-use super::{CompassRuntime, configure_search_backend, parse_stored_session};
+use super::{
+    CompassRuntime, configure_search_backend, delete_session_file_within, parse_stored_session,
+};
+
+#[test]
+fn session_deletion_stays_inside_the_pi_session_directory() {
+    let root = tempfile::tempdir().expect("session root");
+    let session_file = root.path().join("session.jsonl");
+    std::fs::write(&session_file, "{}\n").expect("session fixture");
+    delete_session_file_within(&session_file, root.path()).expect("delete session");
+    assert!(!session_file.exists());
+
+    let outside = tempfile::NamedTempFile::new().expect("outside fixture");
+    assert!(delete_session_file_within(outside.path(), root.path()).is_err());
+}
 
 #[test]
 fn blank_search_credential_preserves_the_existing_key() {

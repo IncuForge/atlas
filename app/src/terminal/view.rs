@@ -24659,9 +24659,9 @@ impl View for TerminalView {
         let model = self.model.lock();
         let ambient_agent_task_id_for_details_panel =
             self.ambient_agent_task_id_for_details_panel_from_model(&model, app);
-        let input_mode = if FeatureFlag::AgentView.is_enabled()
-            && self.agent_view_controller.as_ref(app).is_fullscreen()
-        {
+        let is_agent_view = FeatureFlag::AgentView.is_enabled()
+            && self.agent_view_controller.as_ref(app).is_fullscreen();
+        let input_mode = if is_agent_view {
             // When in agent view, layout is always pin to bottom.
             InputMode::PinnedToBottom
         } else {
@@ -24740,9 +24740,32 @@ impl View for TerminalView {
                     );
                 }
 
-                let stack = Stack::new()
-                    .with_constrain_absolute_children()
-                    .with_child(column.finish());
+                let mut stack = Stack::new().with_constrain_absolute_children();
+                if is_agent_view {
+                    let watermark = ConstrainedBox::new(
+                        Icon::new(
+                            "bundled/svg/atlas-logo-neutral.svg",
+                            appearance
+                                .theme()
+                                .sub_text_color(appearance.theme().background()),
+                        )
+                        .with_opacity(0.025)
+                        .finish(),
+                    )
+                    .with_width(144.)
+                    .with_height(144.)
+                    .finish();
+                    stack.add_positioned_child(
+                        watermark,
+                        OffsetPositioning::offset_from_parent(
+                            vec2f(0., -32.),
+                            ParentOffsetBounds::ParentByPosition,
+                            ParentAnchor::Center,
+                            ChildAnchor::Center,
+                        ),
+                    );
+                }
+                stack.add_child(column.finish());
                 if matches!(input_mode, InputMode::Waterfall) && !is_alt_screen_active {
                     self.render_waterfall_mode_background(&model, stack, app)
                 } else {

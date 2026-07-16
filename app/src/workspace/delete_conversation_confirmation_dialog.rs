@@ -15,7 +15,7 @@ use crate::{
     appearance::Appearance,
     ui_components::dialog::{dialog_styles, Dialog},
     view_components::action_button::{
-        ActionButton, DangerPrimaryTheme, KeystrokeSource, NakedTheme,
+        ActionButton, DangerPrimaryTheme, KeystrokeSource, NakedTheme, SecondaryTheme,
     },
 };
 
@@ -30,13 +30,13 @@ pub fn init(app: &mut AppContext) {
         ),
         FixedBinding::new(
             "enter",
-            DeleteConversationConfirmationAction::Confirm,
+            DeleteConversationConfirmationAction::RemoveFromAtlas,
             id!(DeleteConversationConfirmationDialog::ui_name()),
         ),
     ]);
 }
 
-const DIALOG_WIDTH: f32 = 460.;
+const DIALOG_WIDTH: f32 = 560.;
 
 #[derive(Clone)]
 pub struct DeleteConversationDialogSource {
@@ -47,7 +47,8 @@ pub struct DeleteConversationDialogSource {
 
 pub struct DeleteConversationConfirmationDialog {
     cancel_button: ViewHandle<ActionButton>,
-    delete_button: ViewHandle<ActionButton>,
+    remove_from_atlas_button: ViewHandle<ActionButton>,
+    delete_everywhere_button: ViewHandle<ActionButton>,
     source: Option<DeleteConversationDialogSource>,
 }
 
@@ -60,17 +61,25 @@ impl DeleteConversationConfirmationDialog {
         });
 
         let enter_keystroke = Keystroke::parse("enter").expect("Valid keystroke");
-        let delete_button = ctx.add_typed_action_view(|ctx| {
-            ActionButton::new(crate::t!("common-delete"), DangerPrimaryTheme)
+        let remove_from_atlas_button = ctx.add_typed_action_view(|ctx| {
+            ActionButton::new("Remove from Atlas", SecondaryTheme)
                 .with_keybinding(KeystrokeSource::Fixed(enter_keystroke), ctx)
                 .on_click(|ctx| {
-                    ctx.dispatch_typed_action(DeleteConversationConfirmationAction::Confirm);
+                    ctx.dispatch_typed_action(
+                        DeleteConversationConfirmationAction::RemoveFromAtlas,
+                    );
                 })
+        });
+        let delete_everywhere_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("Delete everywhere", DangerPrimaryTheme).on_click(|ctx| {
+                ctx.dispatch_typed_action(DeleteConversationConfirmationAction::DeleteEverywhere);
+            })
         });
 
         Self {
             cancel_button,
-            delete_button,
+            remove_from_atlas_button,
+            delete_everywhere_button,
             source: None,
         }
     }
@@ -106,21 +115,35 @@ impl View for DeleteConversationConfirmationDialog {
             .map(|s| format!("Delete '{}'?", s.conversation_title))
             .unwrap_or_else(|| "Delete conversation?".into());
 
-        let dialog = Dialog::new(
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let has_pi_session = self.source.as_ref().is_some_and(|source| {
+            crate::compass::CompassSessionsModel::as_ref(app)
+                .has_session_binding(source.conversation_id)
+        });
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
+        let has_pi_session = false;
+
+        let description = if has_pi_session {
+            "Remove from Atlas keeps the session available in Pi. Delete everywhere permanently removes the shared Pi session file, so it disappears from Atlas and other terminals using this Pi installation."
+        } else {
+            "This conversation will be permanently deleted from Atlas. This action cannot be undone."
+        };
+
+        let mut dialog = Dialog::new(
             title,
-            Some(
-                "This conversation will be permanently deleted. This action cannot be undone."
-                    .into(),
-            ),
+            Some(description.into()),
             UiComponentStyles {
                 width: Some(DIALOG_WIDTH),
                 ..dialog_styles(appearance)
             },
         )
         .with_bottom_row_child(cancel_button)
-        .with_bottom_row_child(ChildView::new(&self.delete_button).finish())
-        .build()
-        .finish();
+        .with_bottom_row_child(ChildView::new(&self.remove_from_atlas_button).finish());
+        if has_pi_session {
+            dialog = dialog
+                .with_bottom_row_child(ChildView::new(&self.delete_everywhere_button).finish());
+        }
+        let dialog = dialog.build().finish();
 
         let mut stack = Stack::new();
         stack.add_positioned_child(
@@ -143,13 +166,15 @@ impl View for DeleteConversationConfirmationDialog {
 pub enum DeleteConversationConfirmationEvent {
     Confirm {
         source: DeleteConversationDialogSource,
+        delete_pi_session: bool,
     },
     Cancel,
 }
 
 #[derive(Debug)]
 pub enum DeleteConversationConfirmationAction {
-    Confirm,
+    RemoveFromAtlas,
+    DeleteEverywhere,
     Cancel,
 }
 
@@ -162,12 +187,19 @@ impl TypedActionView for DeleteConversationConfirmationDialog {
         ctx: &mut ViewContext<Self>,
     ) {
         match action {
-            DeleteConversationConfirmationAction::Confirm => {
+            DeleteConversationConfirmationAction::RemoveFromAtlas
+            | DeleteConversationConfirmationAction::DeleteEverywhere => {
                 let Some(source) = self.source.clone() else {
                     log::error!("Delete confirm button pressed with no source");
                     return;
                 };
-                ctx.emit(DeleteConversationConfirmationEvent::Confirm { source });
+                ctx.emit(DeleteConversationConfirmationEvent::Confirm {
+                    source,
+                    delete_pi_session: matches!(
+                        action,
+                        DeleteConversationConfirmationAction::DeleteEverywhere
+                    ),
+                });
             }
             DeleteConversationConfirmationAction::Cancel => {
                 ctx.emit(DeleteConversationConfirmationEvent::Cancel);

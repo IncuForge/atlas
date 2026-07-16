@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use compass_core::{
-    CompassCommandInfo, CompassEvent, CompassModelInfo, CompassReader, CompassRpcState,
-    CompassWriter, decode_available_models, decode_rpc_state, decode_session_stats,
+    decode_available_models, decode_rpc_state, decode_session_stats, CompassCommandInfo,
+    CompassEvent, CompassModelInfo, CompassReader, CompassRpcState, CompassWriter,
 };
 use futures::lock::Mutex;
 use pi_rpc::RequestId;
@@ -18,8 +18,8 @@ use crate::ai::agent::{api, conversation::AIConversationId};
 
 use super::response::{CompassResponseBridge, CompassResponseStart};
 use super::runtime::{
-    CompassProviderConfig, CompassRuntime, CompassSearchBackendConfig, CompassStoredSession,
-    load_search_backend_configs, model_key,
+    CompassProviderConfig, CompassRuntime, CompassRuntimeStatus, CompassSearchBackendConfig,
+    CompassStoredSession, delete_stored_session, load_search_backend_configs, model_key,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +101,7 @@ struct CompassSessionBinding {
 #[derive(Clone, Debug)]
 pub(crate) enum CompassSessionsEvent {
     CatalogUpdated,
+    RuntimeStatusUpdated,
     CommandsUpdated,
     PackagesUpdated,
     StoredSessionsUpdated,
@@ -128,6 +129,8 @@ pub(crate) struct CompassSessionsModel {
     provider_configs: HashMap<String, CompassProviderConfig>,
     selected_model: Option<CompassModelInfo>,
     catalog_error: Option<String>,
+    runtime_status: Option<CompassRuntimeStatus>,
+    runtime_checking: bool,
     provider_messages: HashMap<String, String>,
     search_backend_configs: HashMap<String, CompassSearchBackendConfig>,
     search_backend_messages: HashMap<String, String>,
@@ -169,6 +172,8 @@ impl CompassSessionsModel {
             provider_configs: HashMap::new(),
             selected_model: None,
             catalog_error: None,
+            runtime_status: None,
+            runtime_checking: false,
             provider_messages: HashMap::new(),
             search_backend_configs: load_search_backend_configs(),
             search_backend_messages: HashMap::new(),
@@ -202,6 +207,32 @@ impl CompassSessionsModel {
 
     pub(crate) fn catalog_error(&self) -> Option<&str> {
         self.catalog_error.as_deref()
+    }
+
+    pub(crate) fn runtime_status(&self) -> Option<&CompassRuntimeStatus> {
+        self.runtime_status.as_ref()
+    }
+
+    pub(crate) fn runtime_checking(&self) -> bool {
+        self.runtime_checking
+    }
+
+    pub(crate) fn refresh_runtime_status(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.runtime_checking {
+            return;
+        }
+        self.runtime_checking = true;
+        let runtime = self.runtime.clone();
+        ctx.spawn(
+            async move { runtime.inspect().await },
+            |model, status, ctx| {
+                model.runtime_checking = false;
+                model.runtime_status = Some(status);
+                ctx.emit(CompassSessionsEvent::RuntimeStatusUpdated);
+                ctx.notify();
+            },
+        );
+        ctx.notify();
     }
 
     pub(crate) fn is_model_available(&self, provider: &str, model_id: &str) -> bool {
@@ -576,6 +607,12 @@ impl CompassSessionsModel {
         ctx.notify();
     }
 
+    pub(crate) fn retry_catalog(&mut self, ctx: &mut ModelContext<Self>) {
+        self.catalog_status = CompassCatalogStatus::NotLoaded;
+        self.refresh_runtime_status(ctx);
+        self.refresh_catalog(ctx);
+    }
+
     pub(crate) fn session_state(
         &self,
         conversation_id: AIConversationId,
@@ -742,6 +779,79 @@ impl CompassSessionsModel {
             ctx.emit(CompassSessionsEvent::Ended { conversation_id });
             ctx.notify();
         }
+    }
+
+    pub(crate) fn has_session_binding(&self, conversation_id: AIConversationId) -> bool {
+        self.session_bindings
+            .contains_key(&conversation_id.to_string())
+    }
+
+    pub(crate) fn session_working_directory(
+        &self,
+        conversation_id: AIConversationId,
+    ) -> Option<PathBuf> {
+        self.session_bindings
+            .get(&conversation_id.to_string())
+            .filter(|binding| {
+                binding.session_file.is_file() && binding.working_directory.is_dir()
+            })
+            .map(|binding| binding.working_directory.clone())
+    }
+
+    pub(crate) fn remove_conversation(
+        &mut self,
+        conversation_id: AIConversationId,
+        delete_persisted_session: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<(), String> {
+        self.remove_session(conversation_id, ctx);
+        let key = conversation_id.to_string();
+        let Some(binding) = self.session_bindings.get(&key).cloned() else {
+            return Ok(());
+        };
+
+        if delete_persisted_session {
+            delete_stored_session(&binding.session_file)?;
+            self.stored_sessions
+                .retain(|session| session.path != binding.session_file);
+            ctx.emit(CompassSessionsEvent::StoredSessionsUpdated);
+        }
+
+        self.session_bindings.remove(&key);
+        save_session_bindings(&self.session_bindings_path, &self.session_bindings);
+        ctx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn delete_stored_session(
+        &mut self,
+        session_file: &Path,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let is_active = self.sessions.keys().any(|conversation_id| {
+            self.session_bindings
+                .get(&conversation_id.to_string())
+                .is_some_and(|binding| binding.session_file == session_file)
+        });
+        let result = if is_active {
+            Err("Close the active Compass conversation before deleting its Pi session.".to_owned())
+        } else {
+            delete_stored_session(session_file)
+        };
+
+        match result {
+            Ok(()) => {
+                self.stored_sessions
+                    .retain(|session| session.path != session_file);
+                self.session_bindings
+                    .retain(|_, binding| binding.session_file != session_file);
+                save_session_bindings(&self.session_bindings_path, &self.session_bindings);
+                self.stored_sessions_error = None;
+            }
+            Err(error) => self.stored_sessions_error = Some(error),
+        }
+        ctx.emit(CompassSessionsEvent::StoredSessionsUpdated);
+        ctx.notify();
     }
 
     fn next_request_id(&mut self, operation: &str) -> RequestId {

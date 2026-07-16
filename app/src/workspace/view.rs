@@ -9469,13 +9469,17 @@ impl Workspace {
                 ctx.focus(&self.left_panel_view);
                 ctx.notify();
             }
-            DeleteConversationConfirmationEvent::Confirm { source } => {
+            DeleteConversationConfirmationEvent::Confirm {
+                source,
+                delete_pi_session,
+            } => {
                 self.current_workspace_state
                     .is_delete_conversation_confirmation_dialog_open = false;
                 self.handle_action(
                     &WorkspaceAction::ExecuteDeleteConversation {
                         conversation_id: source.conversation_id,
                         terminal_view_id: source.terminal_view_id,
+                        delete_pi_session: *delete_pi_session,
                     },
                     ctx,
                 );
@@ -10956,6 +10960,16 @@ impl Workspace {
             }
         }
 
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        if let Some(working_directory) =
+            crate::compass::CompassSessionsModel::as_ref(ctx)
+                .session_working_directory(conversation_id)
+        {
+            self.open_directory_in_new_tab(working_directory, ctx);
+            self.restore_conversation_in_active_pane(conversation_id, ctx);
+            return;
+        }
+
         // Determine effective layout: use provided layout or fall back to setting
         #[cfg(feature = "local_fs")]
         let layout_from_setting =
@@ -12358,10 +12372,14 @@ impl Workspace {
             .terminal_view_working_directories(ctx)
             .filter_map(|(id, cwd)| cwd.map(|c| (id, c)))
             .collect();
+        let snippets_path = crate::workspace::snippets_file_path();
         let code_local_paths: Vec<(EntityId, String)> = pane_group
             .as_ref(ctx)
             .code_view_local_paths(ctx)
-            .filter_map(|(id, cwd)| cwd.map(|c| (id, c)))
+            .filter_map(|(id, path)| {
+                path.filter(|path| Path::new(path) != snippets_path.as_path())
+                    .map(|path| (id, path))
+            })
             .collect();
         let code_diff_local_paths: Vec<(EntityId, String)> = pane_group
             .as_ref(ctx)
@@ -15251,7 +15269,7 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         match event {
-            ZapLaunchModalEvent::Close => {
+            ZapLaunchModalEvent::Close | ZapLaunchModalEvent::OpenCompassSetup => {
                 OneTimeModalModel::handle(ctx).update(ctx, |model, ctx| {
                     model.mark_zap_launch_modal_dismissed(ctx);
                 });
@@ -20536,7 +20554,23 @@ impl TypedActionView for Workspace {
             ExecuteDeleteConversation {
                 conversation_id,
                 terminal_view_id,
+                delete_pi_session,
             } => {
+                #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+                if let Err(error) = crate::compass::CompassSessionsModel::handle(ctx)
+                    .update(ctx, |model, ctx| {
+                        model.remove_conversation(*conversation_id, *delete_pi_session, ctx)
+                    })
+                {
+                    ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                        toast_stack.add_ephemeral_toast(
+                            DismissibleToast::error(error),
+                            window_id,
+                            ctx,
+                        );
+                    });
+                    return;
+                }
                 conversation_utils::delete_conversation(*conversation_id, *terminal_view_id, ctx);
 
                 send_telemetry_from_ctx!(TelemetryEvent::ConversationListItemDeleted, ctx);

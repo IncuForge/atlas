@@ -10,6 +10,10 @@ Atlas does not modify the Pi repository, package source, or installed extensions
 
 This separation means Pi can be upgraded without rebuilding Atlas.
 
+## Readiness and diagnostics
+
+The Providers page checks the local `pi` executable at startup and reports its detected version and compatibility. If Pi is not on `PATH`, set `ATLAS_PI_BINARY` to its executable. A failed provider-catalog load remains visible rather than continuously retrying; use **Retry** when Pi has been installed, upgraded, or reconfigured. **Copy diagnostics** copies only the local Pi version/path and catalog error so it can be included in a bug report.
+
 ## Providers and models
 
 The Providers page reads the provider and model catalogue exposed by the installed Pi agent. It can present providers before they are configured, save API credentials and optional endpoint overrides through Pi's configuration, check connectivity, and select the active model.

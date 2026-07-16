@@ -51,10 +51,17 @@ jobs:
           echo "branch=$BRANCH" >> $GITHUB_OUTPUT
           echo "Release tag: $TAG / build ref: $BRANCH"
 
-      - name: Prepare concise release notes
+      - name: Prepare release notes from tag comments
         shell: bash
         run: |
-          cp CHANGELOG.md release-body.md
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            git tag -l --format='%(contents)' "${{ steps.compute_tag.outputs.tag }}" > release-body.md
+          else
+            git log -1 --pretty=%B > release-body.md
+          fi
+          if [[ ! -s release-body.md ]]; then
+            echo "Atlas ${{ steps.compute_tag.outputs.tag }}" > release-body.md
+          fi
           echo "---- release-body.md ----"
           cat release-body.md
 
@@ -78,9 +85,6 @@ jobs:
           - arch: aarch64
             dmg_name_suffix: arm64
             runner: macos-26 # Pro standard arm64 (M2 Pro)
-          - arch: x86_64
-            dmg_name_suffix: intel
-            runner: macos-26-intel # Pro standard Intel
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:

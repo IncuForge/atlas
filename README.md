@@ -75,6 +75,12 @@ Please review the upstream projects' licenses and notices before redistributing 
 - **No proprietary agent lock-in:** bring the Pi provider, model, extension, skill, theme, or package you prefer.
 - **Safe evolution:** update the agent runtime separately from the terminal workspace.
 
+## Privacy and network behavior
+
+Atlas is local-first and does not send terminal, Snippets, or Compass conversation content to an Atlas-operated service. Pi is run locally; it contacts only the model providers, package registries, or extensions the user has configured. Pi packages and third-party extensions have their own network behavior, so install them only from sources you trust.
+
+The release updater checks [IncuForge/atlas](https://github.com/IncuForge/atlas) only when automatic updates are enabled or the user manually checks for an update. Atlas does not use the inherited Zap/Warp telemetry pipeline.
+
 ## License
 
 Atlas inherits obligations from its upstream dependencies. Refer to the repository's license files and third-party notices for the applicable terms.

@@ -414,6 +414,23 @@ fn session_root() -> PathBuf {
         .unwrap_or_else(|| agent_dir().join("sessions"))
 }
 
+pub(crate) fn delete_stored_session(path: &Path) -> Result<(), String> {
+    delete_session_file_within(path, &session_root())
+}
+
+fn delete_session_file_within(path: &Path, root: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let path = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !path.starts_with(&root) {
+        return Err("Compass refused to delete a session outside Pi's session directory".to_owned());
+    }
+    fs::remove_file(&path)
+        .map_err(|error| format!("Could not delete Pi session {}: {error}", path.display()))
+}
+
 fn load_stored_sessions() -> Result<Vec<CompassStoredSession>, String> {
     let root = session_root();
     if !root.exists() {

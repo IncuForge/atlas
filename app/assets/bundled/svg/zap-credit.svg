@@ -1,0 +1,14 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="zap1" x1="0" y1="1" x2="0" y2="0"><stop stop-color="#184F83"/><stop offset="1" stop-color="#0175C2"/></linearGradient>
+    <linearGradient id="zap2" x1="0" y1="1" x2="0" y2="0"><stop stop-color="#0175C2"/><stop offset="1" stop-color="#01A9FC"/></linearGradient>
+    <linearGradient id="zap3" x1="0" y1="1" x2="0" y2="0"><stop stop-color="#01A9FC"/><stop offset="1" stop-color="#00CED1"/></linearGradient>
+    <linearGradient id="zap4" x1="0" y1="1" x2="0" y2="0"><stop stop-color="#00CED1"/><stop offset="1" stop-color="#66FFCC"/></linearGradient>
+  </defs>
+  <g transform="skewX(-8)">
+    <rect x="3.25" y="15.5" width="3.25" height="5.5" rx="1" fill="url(#zap1)"/>
+    <rect x="7.75" y="12.25" width="3.5" height="7.75" rx="1" fill="url(#zap2)"/>
+    <rect x="12.5" y="8.5" width="3.75" height="10" rx="1" fill="url(#zap3)"/>
+    <rect x="17.5" y="3" width="4" height="14" rx="1.25" fill="url(#zap4)"/>
+  </g>
+</svg>

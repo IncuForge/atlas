@@ -52,17 +52,27 @@ fn search_editor(
 
 pub(super) struct CompassSessionsWidget {
     resume_buttons: RefCell<HashMap<String, MouseStateHandle>>,
+    delete_buttons: RefCell<HashMap<String, MouseStateHandle>>,
 }
 
 impl CompassSessionsWidget {
     pub(super) fn new() -> Self {
         Self {
             resume_buttons: RefCell::new(HashMap::new()),
+            delete_buttons: RefCell::new(HashMap::new()),
         }
     }
 
     fn resume_button(&self, session_id: &str) -> MouseStateHandle {
         self.resume_buttons
+            .borrow_mut()
+            .entry(session_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn delete_button(&self, session_id: &str) -> MouseStateHandle {
+        self.delete_buttons
             .borrow_mut()
             .entry(session_id.to_owned())
             .or_default()
@@ -74,7 +84,7 @@ impl SettingsWidget for CompassSessionsWidget {
     type View = AISettingsPageView;
 
     fn search_terms(&self) -> &str {
-        "pi sessions resume restore history workspace conversation"
+        "pi sessions resume restore delete history workspace conversation"
     }
 
     fn render(
@@ -87,7 +97,7 @@ impl SettingsWidget for CompassSessionsWidget {
         let mut column = Flex::column()
             .with_child(build_sub_header(appearance, "Pi Sessions", None).finish())
             .with_child(body(
-                "Resume sessions created by Pi in any terminal. Compass opens the recorded workspace and continues the same Pi session file.",
+                "Resume sessions created by Pi in any terminal, or permanently delete their shared Pi session files. A permanent deletion affects every terminal using this Pi installation.",
                 appearance,
             ));
 
@@ -119,8 +129,13 @@ impl SettingsWidget for CompassSessionsWidget {
 
         for session in model.stored_sessions() {
             let can_resume = session.path.is_file() && session.working_directory.is_dir();
-            let session_file = session.path.clone();
+            let resume_session_file = session.path.clone();
+            let delete_session_file = session.path.clone();
             let session_id = session.id.clone();
+            let delete_session_name = session
+                .name
+                .clone()
+                .unwrap_or_else(|| truncate_text(&session.first_message, 60));
             let working_directory = session.working_directory.clone();
             let mut button = appearance
                 .ui_builder()
@@ -166,15 +181,44 @@ impl SettingsWidget for CompassSessionsWidget {
                         .finish(),
                     )
                     .with_child(
-                        button
-                            .build()
-                            .on_click(move |ctx, _, _| {
-                                ctx.dispatch_typed_action(AISettingsPageAction::ResumePiSession {
-                                    session_file: session_file.clone(),
-                                    session_id: session_id.clone(),
-                                    working_directory: working_directory.clone(),
-                                });
-                            })
+                        Flex::row()
+                            .with_child(
+                                button
+                                    .build()
+                                    .on_click(move |ctx, _, _| {
+                                        ctx.dispatch_typed_action(
+                                            AISettingsPageAction::ResumePiSession {
+                                                session_file: resume_session_file.clone(),
+                                                session_id: session_id.clone(),
+                                                working_directory: working_directory.clone(),
+                                            },
+                                        );
+                                    })
+                                    .finish(),
+                            )
+                            .with_child(
+                                Container::new(
+                                    appearance
+                                        .ui_builder()
+                                        .button(
+                                            ButtonVariant::Outlined,
+                                            self.delete_button(&session.id),
+                                        )
+                                        .with_centered_text_label("Delete permanently".to_owned())
+                                        .build()
+                                        .on_click(move |ctx, _, _| {
+                                            ctx.dispatch_typed_action(
+                                                AISettingsPageAction::ConfirmDeletePiSession {
+                                                    session_file: delete_session_file.clone(),
+                                                    session_name: delete_session_name.clone(),
+                                                },
+                                            );
+                                        })
+                                        .finish(),
+                                )
+                                .with_margin_left(8.)
+                                .finish(),
+                            )
                             .finish(),
                     )
                     .finish(),

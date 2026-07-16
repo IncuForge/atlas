@@ -563,6 +563,7 @@ pub enum WorkspaceAction {
     ExecuteDeleteConversation {
         conversation_id: AIConversationId,
         terminal_view_id: Option<EntityId>,
+        delete_pi_session: bool,
     },
     /// Open an ambient agent session by joining its shared session.
     /// Used when the sandbox is running or when we need to view a live session.

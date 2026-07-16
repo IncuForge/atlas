@@ -1,13 +1,13 @@
 use super::{
-    LocalOnlyIconState, SettingsSection, ToggleState,
     settings_page::{
-        MatchData, PageType, SettingsPageEvent, SettingsPageMeta, SettingsPageViewHandle,
-        SettingsWidget, render_body_item,
+        render_body_item, MatchData, PageType, SettingsPageEvent, SettingsPageMeta,
+        SettingsPageViewHandle, SettingsWidget,
     },
+    LocalOnlyIconState, SettingsAction, SettingsSection, ToggleState,
 };
 use crate::{
     appearance::Appearance,
-    autoupdate::{self, AutoupdateStage, AutoupdateState, github},
+    autoupdate::{self, github, AutoupdateStage, AutoupdateState},
     channel::ChannelState,
     report_if_error,
     settings::AutoupdateSettings,
@@ -17,18 +17,20 @@ use settings::Setting as _;
 use warp_core::{execution_mode::AppExecutionMode, settings::ToggleableSetting as _};
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
-    AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
     assets::asset_cache::AssetSource,
     elements::{
-        Align, CacheOption, ConstrainedBox, Container, CrossAxisAlignment, Element, Flex, Image,
-        MainAxisAlignment, MouseStateHandle, ParentElement, Wrap,
+        Align, Border, CacheOption, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
+        Element, Flex, Icon as SvgIcon, Image, MainAxisAlignment, MouseStateHandle, ParentElement,
+        Radius, Wrap,
     },
     ui_components::components::UiComponent,
+    AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
 #[derive(Debug, Clone)]
 pub enum AboutPageAction {
     ToggleAutomaticUpdates,
+    StartCompassSetup,
     /// 用户点击"检查更新"按钮:主动触发一次检查(等价 RequestType::ManualCheck)。
     CheckForUpdate,
     /// 用户点击"前往 GitHub 下载"链接:用系统默认浏览器打开 release 页面。
@@ -59,7 +61,7 @@ impl AboutPageView {
         });
 
         AboutPageView {
-            page: PageType::new_monolith(AboutPageWidget::default(), None, false),
+            page: PageType::new_monolith(AboutPageWidget::default(), None, true),
         }
     }
 }
@@ -75,13 +77,16 @@ impl TypedActionView for AboutPageView {
         match action {
             AboutPageAction::ToggleAutomaticUpdates => {
                 AutoupdateSettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .automatic_updates_enabled
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .automatic_updates_enabled
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
+            }
+            AboutPageAction::StartCompassSetup => {
+                ctx.dispatch_typed_action(&SettingsAction::SelectAndRefresh(
+                    SettingsSection::AgentProviders,
+                ));
             }
             AboutPageAction::CheckForUpdate => {
                 AutoupdateState::handle(ctx).update(ctx, |state, ctx| {
@@ -130,6 +135,7 @@ struct AboutPageWidget {
     zap_credit_link_mouse_state: MouseStateHandle,
     pi_credit_link_mouse_state: MouseStateHandle,
     pi_packages_credit_link_mouse_state: MouseStateHandle,
+    start_compass_setup_link_mouse_state: MouseStateHandle,
     /// "导出日志"链接的悬停 / 按下状态。
     #[cfg(not(target_family = "wasm"))]
     export_logs_link_mouse_state: MouseStateHandle,
@@ -160,7 +166,6 @@ impl SettingsWidget for AboutPageWidget {
             .span(version.to_string())
             .with_soft_wrap()
             .build()
-            .with_margin_top(16.)
             .finish();
 
         let copy_version_icon = appearance
@@ -173,16 +178,15 @@ impl SettingsWidget for AboutPageWidget {
             .finish();
 
         let version_row = Wrap::row()
-            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_main_axis_alignment(MainAxisAlignment::End)
             .with_children([
                 version_text,
                 Container::new(copy_version_icon)
-                    .with_margin_top(16.)
                     .with_padding_left(6.)
                     .finish(),
             ]);
 
-        let mut content = Flex::column()
+        let brand = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(
                 ConstrainedBox::new(
@@ -192,18 +196,37 @@ impl SettingsWidget for AboutPageWidget {
                     )
                     .finish(),
                 )
-                .with_max_height(100.)
-                .with_max_width(350.)
+                .with_width(52.)
+                .with_height(52.)
                 .finish(),
             )
             .with_child(
-                ui_builder
-                    .span("Atlas")
-                    .build()
-                    .with_margin_top(12.)
-                    .finish(),
+                ConstrainedBox::new(
+                    Flex::column()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                        .with_child(ui_builder.span("Atlas").build().finish())
+                        .with_child(
+                            ui_builder
+                                .span("A local-first terminal and Pi-powered workspace")
+                                .with_soft_wrap()
+                                .build()
+                                .with_margin_top(4.)
+                                .finish(),
+                        )
+                        .finish(),
+                )
+                .with_width(400.)
+                .finish(),
             )
-            .with_child(version_row.finish());
+            .with_child(
+                ConstrainedBox::new(version_row.finish())
+                    .with_width(124.)
+                    .finish(),
+            );
+
+        let mut content = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_child(brand.finish());
 
         // 更新状态区域:显示当前是否有新版本,并提供"检查更新"或"前往 GitHub 下载"链接。
         // 仅在能进入 autoupdate 流程的执行模式下渲染(与下方"自动更新"开关共用条件)。
@@ -225,6 +248,8 @@ impl SettingsWidget for AboutPageWidget {
 
         let credits = [
             (
+                "bundled/svg/warp-credit.svg",
+                false,
                 "Warp Terminal",
                 "Atlas retains Warp's terminal architecture and polished desktop workspace foundation.",
                 "Explore Warp",
@@ -232,6 +257,8 @@ impl SettingsWidget for AboutPageWidget {
                 self.warp_credit_link_mouse_state.clone(),
             ),
             (
+                "bundled/svg/zap-credit.svg",
+                true,
                 "Zap Terminal",
                 "Atlas is built from Zap's local-first, open terminal fork and its independent work.",
                 "Explore Zap",
@@ -239,15 +266,26 @@ impl SettingsWidget for AboutPageWidget {
                 self.zap_credit_link_mouse_state.clone(),
             ),
             (
+                "bundled/svg/pi.svg",
+                false,
                 "Pi",
                 "Compass uses Pi as its external coding-agent runtime. We also thank every author building extensions, skills, prompts, themes, and tools for Pi's package ecosystem.",
                 "Explore Pi",
                 "https://pi.dev",
                 self.pi_credit_link_mouse_state.clone(),
             ),
+            (
+                "bundled/svg/pi.svg",
+                false,
+                "Pi packages",
+                "Extensions, skills, prompt templates, themes, web search, and MCP capabilities are installed and managed by Pi.",
+                "Browse packages",
+                "https://pi.dev/packages",
+                self.pi_packages_credit_link_mouse_state.clone(),
+            ),
         ];
         let mut credit_links = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_child(ui_builder.span("Built on an open-source foundation").build().finish())
             .with_child(
                 ui_builder
@@ -257,61 +295,109 @@ impl SettingsWidget for AboutPageWidget {
                     .with_margin_top(6.)
                     .finish(),
             );
-        for (title, description, label, url, state) in credits {
+        let mut credit_rows = Flex::column();
+        for (index, (icon_path, colored, title, description, label, url, state)) in
+            credits.into_iter().enumerate()
+        {
             let url = url.to_owned();
-            credit_links.add_child(
-                Flex::column()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(ui_builder.span(title).build().finish())
-                    .with_child(
-                        ui_builder
-                            .span(description)
-                            .with_soft_wrap()
-                            .build()
-                            .with_margin_top(3.)
-                            .finish(),
-                    )
-                    .with_child(
-                        ui_builder
-                            .link(
-                                label.to_owned(),
-                                None,
-                                Some(Box::new(move |ctx| {
-                                    ctx.dispatch_typed_action(AboutPageAction::OpenProjectPage(
-                                        url.clone(),
-                                    ));
-                                })),
-                                state,
-                            )
-                            .soft_wrap(true)
-                            .build()
-                            .with_margin_top(4.)
-                            .finish(),
+            let icon = if colored {
+                ConstrainedBox::new(
+                    Image::new(
+                        AssetSource::Bundled { path: icon_path },
+                        CacheOption::BySize,
                     )
                     .finish(),
-            );
-        }
-        let package_url = "https://pi.dev/packages".to_owned();
-        credit_links.add_child(
-            ui_builder
-                .link(
-                    "Browse Pi packages".to_owned(),
-                    None,
-                    Some(Box::new(move |ctx| {
-                        ctx.dispatch_typed_action(AboutPageAction::OpenProjectPage(
-                            package_url.clone(),
-                        ));
-                    })),
-                    self.pi_packages_credit_link_mouse_state.clone(),
                 )
-                .soft_wrap(true)
-                .build()
+                .with_width(18.)
+                .with_height(18.)
+                .finish()
+            } else {
+                ConstrainedBox::new(
+                    SvgIcon::new(icon_path, appearance.theme().foreground()).finish(),
+                )
+                    .with_width(18.)
+                    .with_height(18.)
+                    .finish()
+            };
+            let mut row = Container::new(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(Container::new(icon).with_margin_right(12.).finish())
+                    .with_child(
+                        ConstrainedBox::new(
+                            Flex::column()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                                .with_child(ui_builder.span(title).build().finish())
+                                .with_child(
+                                    ui_builder
+                                        .span(description)
+                                        .with_soft_wrap()
+                                        .build()
+                                        .with_margin_top(3.)
+                                        .finish(),
+                                )
+                                .finish(),
+                        )
+                        .with_width(390.)
+                        .finish(),
+                    )
+                    .with_child(
+                        ConstrainedBox::new(
+                            ui_builder
+                                .link(
+                                    label.to_owned(),
+                                    None,
+                                    Some(Box::new(move |ctx| {
+                                        ctx.dispatch_typed_action(
+                                            AboutPageAction::OpenProjectPage(url.clone()),
+                                        );
+                                    })),
+                                    state,
+                                )
+                                .soft_wrap(false)
+                                .build()
+                                .with_margin_left(16.)
+                                .finish(),
+                        )
+                        .with_width(112.)
+                        .finish(),
+                    )
+                    .finish(),
+            )
+            .with_uniform_padding(14.);
+            if index > 0 {
+                row =
+                    row.with_border(Border::top(1.).with_border_fill(appearance.theme().outline()));
+            }
+            credit_rows.add_child(row.finish());
+        }
+        credit_links.add_child(
+            Container::new(credit_rows.finish())
                 .with_margin_top(12.)
+                .with_background(appearance.theme().surface_2())
+                .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
                 .finish(),
         );
         content.add_child(
             Container::new(credit_links.finish())
                 .with_margin_top(20.)
+                .finish(),
+        );
+
+        content.add_child(
+            ui_builder
+                .link(
+                    "Start Compass setup".to_owned(),
+                    None,
+                    Some(Box::new(|ctx| {
+                        ctx.dispatch_typed_action(AboutPageAction::StartCompassSetup);
+                    })),
+                    self.start_compass_setup_link_mouse_state.clone(),
+                )
+                .soft_wrap(false)
+                .build()
+                .with_margin_top(18.)
                 .finish(),
         );
 
@@ -334,7 +420,7 @@ impl SettingsWidget for AboutPageWidget {
 
             // 用一个垂直 Flex 列同时呈现链接和说明文字(说明为什么导出、包含什么)。
             let export_section = Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
                 .with_child(export_link)
                 .with_child(
                     ui_builder
@@ -381,7 +467,19 @@ impl SettingsWidget for AboutPageWidget {
             );
         }
 
-        Align::new(content.finish()).finish()
+        Align::new(
+            ConstrainedBox::new(
+                Container::new(content.finish())
+                    .with_uniform_padding(32.)
+                    .with_background(appearance.theme().surface_1())
+                    .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(14.)))
+                    .finish(),
+            )
+            .with_width(640.)
+            .finish(),
+        )
+        .finish()
     }
 }
 
@@ -466,7 +564,7 @@ impl AboutPageWidget {
         };
 
         let mut row = Flex::row()
-            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_main_axis_alignment(MainAxisAlignment::Start)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(ui_builder.span(status_text).build().finish());
 
@@ -552,7 +650,7 @@ impl AboutPageWidget {
             let hint = crate::t!("settings-about-update-install-hint-linux");
 
             return Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
                 .with_child(row.finish())
                 .with_child(
                     ui_builder

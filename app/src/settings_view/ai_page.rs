@@ -433,6 +433,10 @@ impl AISettingsPageView {
             |view, _, event, ctx| {
                 if matches!(event, crate::compass::CompassSessionsEvent::CatalogUpdated)
                     && matches!(view.active_subpage, Some(AISubpage::Providers))
+                    && matches!(
+                        crate::compass::CompassSessionsModel::as_ref(ctx).catalog_status(),
+                        crate::compass::CompassCatalogStatus::Ready
+                    )
                 {
                     view.rebuild_current_page(ctx);
                 } else {
@@ -2330,6 +2334,8 @@ pub enum AISettingsPageAction {
         model_id: String,
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    RetryPiProviderCatalog,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     TogglePiProvider(String),
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     InstallPiPackage(String),
@@ -2344,6 +2350,11 @@ pub enum AISettingsPageAction {
         session_file: PathBuf,
         session_id: String,
         working_directory: PathBuf,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    ConfirmDeletePiSession {
+        session_file: PathBuf,
+        session_name: String,
     },
     SetVoiceInputToggleKey(VoiceInputToggleKey),
     ToggleActiveAI,
@@ -2576,6 +2587,11 @@ impl TypedActionView for AISettingsPageView {
                 });
             }
             #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::RetryPiProviderCatalog => {
+                crate::compass::CompassSessionsModel::handle(ctx)
+                    .update(ctx, |model, ctx| model.retry_catalog(ctx));
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
             AISettingsPageAction::TogglePiProvider(provider) => {
                 super::compass_providers_widget::toggle_provider(provider);
                 self.rebuild_current_page(ctx);
@@ -2611,6 +2627,38 @@ impl TypedActionView for AISettingsPageView {
                     session_id: session_id.clone(),
                     working_directory: working_directory.clone(),
                 });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::ConfirmDeletePiSession {
+                session_file,
+                session_name,
+            } => {
+                let session_file = session_file.clone();
+                let dialog = warpui::modals::AlertDialogWithCallbacks::for_app(
+                    format!("Permanently delete '{session_name}'?"),
+                    "This removes the shared Pi session file. It will disappear from Atlas and every other terminal using this Pi installation. This cannot be undone.",
+                    vec![
+                        warpui::modals::ModalButton::for_app("Cancel", |_app| {}),
+                        warpui::modals::ModalButton::for_app(
+                            "Delete permanently",
+                            move |app| {
+                                crate::compass::CompassSessionsModel::handle(app).update(
+                                    app,
+                                    |model, ctx| {
+                                        model.delete_stored_session(&session_file, ctx);
+                                    },
+                                );
+                            },
+                        ),
+                    ],
+                    |_app| {},
+                );
+                let workspace = ctx
+                    .views_of_type::<crate::workspace::Workspace>(ctx.window_id())
+                    .and_then(|workspaces| workspaces.first().cloned());
+                if let Some(workspace) = workspace {
+                    workspace.update(ctx, |view, ctx| view.show_native_modal(dialog, ctx));
+                }
             }
             AISettingsPageAction::OpenUrl(url) => {
                 ctx.open_url(url.as_str());

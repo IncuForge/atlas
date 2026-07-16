@@ -40,6 +40,10 @@ This roadmap describes the direction of the Atlas integration rather than commit
 - Continue removing obsolete legacy-agent UI and branding where it no longer represents Atlas behavior.
 - Complete cross-platform packaging, signing, update, and release validation for Atlas builds.
 
+## Release checklist
+
+Before publishing an Atlas release, test a clean installation through terminal startup, Compass/Pi readiness, provider discovery, streamed responses, profile switching, session resume, restart restoration, Snippets persistence, and the update path from the previous release. macOS signing and notarization require an IncuForge-controlled Apple Developer certificate and notarization credentials; they are intentionally not simulated in public CI.
+
 ## Principles that constrain the roadmap
 
 - **Do not fork Pi inside Atlas.** Improvements to the shell-side integration belong in Atlas; improvements to Pi belong upstream in Pi.

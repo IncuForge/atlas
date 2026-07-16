@@ -3,7 +3,7 @@ use markdown_parser::{
 };
 use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
-use warp_core::ui::theme::{Fill, phenomenon::PhenomenonStyle};
+use warp_core::ui::theme::{phenomenon::PhenomenonStyle, Fill};
 use warpui::assets::asset_cache::AssetSource;
 use warpui::elements::{
     Align, CacheOption, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
@@ -23,9 +23,7 @@ use crate::view_components::action_button::{ActionButton, ActionButtonTheme, But
 
 const MODAL_WIDTH: f32 = 420.;
 const HERO_HEIGHT: f32 = 92.;
-const HERO_IMAGE_PATH: &str = "async/png/onboarding/zap_launch_banner.png";
-const REPO_URL: &str = "https://github.com/warpdotdev/warp";
-const CONTRIBUTING_URL: &str = "https://github.com/warpdotdev/warp/blob/master/CONTRIBUTING.md";
+const HERO_IMAGE_PATH: &str = "bundled/svg/atlas-logo-dark.svg";
 
 struct InlineLink {
     text: String,
@@ -43,24 +41,21 @@ struct FeatureItem {
 fn feature_items() -> [FeatureItem; 3] {
     [
         FeatureItem {
-            icon: Icon::HeartHand,
-            title: crate::t!("zap-launch-contribute-title"),
-            description: crate::t!("zap-launch-contribute-description"),
-            inline_link: Some(InlineLink {
-                text: crate::t!("zap-launch-contribute-link-text"),
-                url: CONTRIBUTING_URL,
-            }),
-        },
-        FeatureItem {
-            icon: Icon::Oz,
-            title: crate::t!("zap-launch-oad-title"),
-            description: crate::t!("zap-launch-oad-description"),
+            icon: Icon::Compass,
+            title: "Compass is powered by your local Pi agent".to_owned(),
+            description: "Atlas sends prompts to Pi through its JSON-RPC interface without adding an Atlas system prompt.".to_owned(),
             inline_link: None,
         },
         FeatureItem {
-            icon: Icon::MessageChatSquare,
-            title: crate::t!("zap-launch-auto-model-title"),
-            description: crate::t!("zap-launch-auto-model-description"),
+            icon: Icon::Cloud,
+            title: "Choose a provider and model".to_owned(),
+            description: "Configure API credentials, subscription sign-in, or a local endpoint from Pi Providers.".to_owned(),
+            inline_link: None,
+        },
+        FeatureItem {
+            icon: Icon::PackageCheck,
+            title: "Add capabilities when you need them".to_owned(),
+            description: "Browse Pi packages for extensions, skills, themes, web search, and MCP support.".to_owned(),
             inline_link: None,
         },
     ]
@@ -79,12 +74,13 @@ pub fn init(app: &mut AppContext) {
 #[derive(Clone, Debug)]
 pub enum ZapLaunchModalAction {
     Close,
-    VisitRepo,
+    OpenCompassSetup,
 }
 
 #[derive(Clone, Debug)]
 pub enum ZapLaunchModalEvent {
     Close,
+    OpenCompassSetup,
 }
 
 struct CloseButtonTheme;
@@ -140,9 +136,9 @@ impl ZapLaunchModal {
         });
 
         let cta_button = ctx.add_view(|_ctx| {
-            ActionButton::new(crate::t!("zap-launch-visit-repo"), CtaButtonTheme)
+            ActionButton::new("Set up Compass", CtaButtonTheme)
                 .with_full_width(true)
-                .on_click(|ctx| ctx.dispatch_typed_action(ZapLaunchModalAction::VisitRepo))
+                .on_click(|ctx| ctx.dispatch_typed_action(ZapLaunchModalAction::OpenCompassSetup))
         });
 
         Self {
@@ -189,7 +185,7 @@ impl ZapLaunchModal {
 
     fn render_badge(appearance: &Appearance) -> Box<dyn Element> {
         Container::new(
-            Text::new_inline(crate::t!("common-new"), appearance.ui_font_family(), 14.)
+            Text::new_inline("WELCOME", appearance.ui_font_family(), 14.)
                 .with_color(PhenomenonStyle::modal_badge_text())
                 .finish(),
         )
@@ -201,19 +197,15 @@ impl ZapLaunchModal {
     }
 
     fn render_title(appearance: &Appearance) -> Box<dyn Element> {
-        Text::new(
-            crate::t!("zap-launch-title"),
-            appearance.ui_font_family(),
-            20.,
-        )
-        .with_color(PhenomenonStyle::modal_title_text())
-        .with_style(Properties::default().weight(Weight::Semibold))
-        .finish()
+        Text::new("Welcome to Atlas", appearance.ui_font_family(), 20.)
+            .with_color(PhenomenonStyle::modal_title_text())
+            .with_style(Properties::default().weight(Weight::Semibold))
+            .finish()
     }
 
     fn render_description(appearance: &Appearance) -> Box<dyn Element> {
         Text::new(
-            crate::t!("zap-launch-description"),
+            "A local-first terminal workspace with Compass, a graphical interface for Pi.",
             appearance.ui_font_family(),
             14.,
         )
@@ -410,9 +402,8 @@ impl TypedActionView for ZapLaunchModal {
             ZapLaunchModalAction::Close => {
                 ctx.emit(ZapLaunchModalEvent::Close);
             }
-            ZapLaunchModalAction::VisitRepo => {
-                ctx.open_url(REPO_URL);
-                ctx.emit(ZapLaunchModalEvent::Close);
+            ZapLaunchModalAction::OpenCompassSetup => {
+                ctx.emit(ZapLaunchModalEvent::OpenCompassSetup);
             }
         }
     }

@@ -9,9 +9,10 @@ use warpui::ui_components::{button::ButtonVariant, components::UiComponent};
 use warpui::{AppContext, Element, SingletonEntity, ViewContext, ViewHandle};
 
 use crate::appearance::Appearance;
-use crate::compass::{CompassCatalogStatus, CompassSessionsModel};
+use crate::compass::{CompassCatalogStatus, CompassRuntimeStatus, CompassSessionsModel};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextColors, TextOptions};
 use crate::ui_components::icons::Icon;
+use crate::workspace::WorkspaceAction;
 
 use super::ai_page::{AISettingsPageAction, AISettingsPageView};
 use super::settings_page::{SettingsWidget, build_sub_header};
@@ -44,6 +45,8 @@ struct ProviderRow {
 
 pub(super) struct CompassProvidersWidget {
     rows: HashMap<String, ProviderRow>,
+    retry: MouseStateHandle,
+    copy_diagnostics: MouseStateHandle,
 }
 
 impl CompassProvidersWidget {
@@ -98,7 +101,11 @@ impl CompassProvidersWidget {
                 },
             );
         }
-        Self { rows }
+        Self {
+            rows,
+            retry: MouseStateHandle::default(),
+            copy_diagnostics: MouseStateHandle::default(),
+        }
     }
 }
 
@@ -125,16 +132,17 @@ impl SettingsWidget for CompassProvidersWidget {
                 "Providers and model catalogs come from the installed Pi agent. Atlas writes endpoint overrides and credentials to Pi's own configuration files.",
                 appearance,
             ));
+        column.add_child(render_runtime_status(model, appearance));
 
         match model.catalog_status() {
             CompassCatalogStatus::NotLoaded | CompassCatalogStatus::Loading => {
                 column.add_child(muted("Loading Pi's provider catalog…", appearance));
             }
             CompassCatalogStatus::Failed => {
-                column.add_child(muted(
-                    model
-                        .catalog_error()
-                        .unwrap_or("Pi's provider catalog could not be loaded"),
+                column.add_child(render_catalog_failure(
+                    model,
+                    self.retry.clone(),
+                    self.copy_diagnostics.clone(),
                     appearance,
                 ));
             }
@@ -214,6 +222,119 @@ impl SettingsWidget for CompassProvidersWidget {
             }
         }
         column.finish()
+    }
+}
+
+fn render_runtime_status(
+    model: &CompassSessionsModel,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let (title, detail) = match model.runtime_status() {
+        Some(CompassRuntimeStatus::Ready(probe)) => (
+            format!("Pi ready · {}", probe.version.display),
+            format!("Using {}", probe.binary.display()),
+        ),
+        Some(CompassRuntimeStatus::NewerUntested(probe)) => (
+            format!("Pi {} is newer than Atlas has tested", probe.version.display),
+            format!("Using {}", probe.binary.display()),
+        ),
+        Some(CompassRuntimeStatus::UpgradeRequired(probe)) => (
+            format!("Pi {} needs an update", probe.version.display),
+            "Update Pi, then use Retry to reload its catalog.".to_owned(),
+        ),
+        Some(CompassRuntimeStatus::Unavailable(error)) => (
+            "Pi is not ready".to_owned(),
+            format!("{error} Set ATLAS_PI_BINARY if Pi is not on your PATH."),
+        ),
+        None if model.runtime_checking() => (
+            "Checking Pi…".to_owned(),
+            "Atlas is verifying the local Pi installation.".to_owned(),
+        ),
+        None => (
+            "Pi status unavailable".to_owned(),
+            "Use Retry to check the local Pi installation.".to_owned(),
+        ),
+    };
+    Container::new(
+        Flex::column()
+            .with_child(body(title, appearance))
+            .with_child(muted(detail, appearance))
+            .finish(),
+    )
+    .with_margin_top(10.)
+    .with_margin_bottom(14.)
+    .with_uniform_padding(10.)
+    .with_background(appearance.theme().surface_1())
+    .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+    .finish()
+}
+
+fn render_catalog_failure(
+    model: &CompassSessionsModel,
+    retry_state: MouseStateHandle,
+    copy_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let error = model
+        .catalog_error()
+        .unwrap_or("Pi's provider catalog could not be loaded")
+        .to_owned();
+    let diagnostics = format!(
+        "Atlas Pi provider diagnostics\nCatalog error: {error}\nRuntime: {}",
+        runtime_diagnostic(model.runtime_status())
+    );
+    let retry = appearance
+        .ui_builder()
+        .button(ButtonVariant::Accent, retry_state)
+        .with_centered_text_label("Retry".to_owned())
+        .build()
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(AISettingsPageAction::RetryPiProviderCatalog);
+        })
+        .finish();
+    let copy = appearance
+        .ui_builder()
+        .button(ButtonVariant::Secondary, copy_state)
+        .with_centered_text_label("Copy diagnostics".to_owned())
+        .build()
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(WorkspaceAction::CopyTextToClipboard(diagnostics.clone()));
+        })
+        .finish();
+    Container::new(
+        Flex::column()
+            .with_child(body("Could not load Pi providers", appearance))
+            .with_child(muted(error, appearance))
+            .with_child(
+                Flex::row()
+                    .with_main_axis_alignment(MainAxisAlignment::End)
+                    .with_child(copy)
+                    .with_child(Container::new(retry).with_margin_left(8.).finish())
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_uniform_padding(12.)
+    .with_background(appearance.theme().surface_1())
+    .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+    .finish()
+}
+
+fn runtime_diagnostic(status: Option<&CompassRuntimeStatus>) -> String {
+    match status {
+        Some(CompassRuntimeStatus::Ready(probe)) => {
+            format!("ready: {} ({})", probe.version.display, probe.binary.display())
+        }
+        Some(CompassRuntimeStatus::NewerUntested(probe)) => {
+            format!("newer, untested: {} ({})", probe.version.display, probe.binary.display())
+        }
+        Some(CompassRuntimeStatus::UpgradeRequired(probe)) => {
+            format!("update required: {} ({})", probe.version.display, probe.binary.display())
+        }
+        Some(CompassRuntimeStatus::Unavailable(error)) => format!("unavailable: {error}"),
+        None => "not checked".to_owned(),
     }
 }
 

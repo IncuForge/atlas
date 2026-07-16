@@ -41,7 +41,7 @@ impl OneTimeModalModel {
                         .did_check_to_trigger_zap_launch_modal
                         .set_value(true, ctx)
                     {
-                        log::warn!("Failed to mark Zap launch modal as dismissed: {e}");
+                        log::warn!("Failed to mark launch modal as dismissed: {e}");
                     }
                 });
             }
