@@ -90,7 +90,7 @@ impl PiLaunchOptions {
 
     pub async fn probe(&self) -> Result<PiRuntimeProbe, ProcessError> {
         let mut command = command::r#async::Command::new(&self.binary);
-        command.arg("--version");
+        command.arg("--version").kill_on_drop(true);
         if let Some(path) = &self.path_env {
             command.env("PATH", path);
         }

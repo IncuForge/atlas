@@ -44,7 +44,7 @@ use crate::{
         display_chip::{udi_font_size, udi_icon_size},
         spacing,
     },
-    menu::{Event as MenuEvent, Menu, MenuItem, MenuItemFields},
+    menu::{Event as MenuEvent, Menu, MenuItem, MenuItemFields, MenuVariant},
     settings_view::SettingsSection,
     terminal::view::ambient_agent::AmbientAgentViewModel,
     terminal::{
@@ -61,6 +61,8 @@ use crate::{
 
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
 use crate::compass::{CompassSessionsEvent, CompassSessionsModel};
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+use pi_rpc::ThinkingLevel;
 
 use warp_core::ui::theme::{color::internal_colors, Fill};
 use warp_core::{
@@ -69,6 +71,7 @@ use warp_core::{
 };
 
 const MENU_WIDTH: f32 = 280.;
+const MODEL_MENU_MAX_HEIGHT: f32 = 360.;
 const NEW_MODEL_CHOICES_POPUP_DELAY: Duration = Duration::from_millis(500);
 const BLURRED_OPACITY: Opacity = 50;
 const SEPARATOR_WIDTH: f32 = 1.0;
@@ -162,11 +165,19 @@ pub struct ProfileModelSelector {
     model_button: ViewHandle<ActionButton>,
     profile_compact_button: ViewHandle<ActionButton>,
     model_compact_button: ViewHandle<ActionButton>,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    thinking_button: ViewHandle<ActionButton>,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    thinking_compact_button: ViewHandle<ActionButton>,
     profile_dropdown: ViewHandle<Menu<ProfileModelSelectorAction>>,
     model_dropdown: ViewHandle<Menu<ProfileModelSelectorAction>>,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    thinking_dropdown: ViewHandle<Menu<ProfileModelSelectorAction>>,
     model_spec_sidecar: ModelSpecSidecar,
     is_profile_menu_open: bool,
     is_model_menu_open: bool,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    is_thinking_menu_open: bool,
     terminal_view_id: EntityId,
     profile_mouse_state: MouseStateHandle,
     model_mouse_state: MouseStateHandle,
@@ -199,9 +210,13 @@ pub enum ProfileModelSelectorAction {
         provider: String,
         model_id: String,
     },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SelectCompassThinkingLevel(ThinkingLevel),
     ManageProfiles,
     ToggleProfileMenu,
     ToggleModelMenu,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    ToggleThinkingMenu,
 }
 
 /// Menu type for get_selected_llm_info lookups
@@ -318,6 +333,28 @@ impl ProfileModelSelector {
                 })
         });
 
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let thinking_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("Thinking", SecondaryTheme)
+                .with_icon(Icon::Lightbulb)
+                .with_tooltip("Choose Pi thinking level")
+                .with_size(ButtonSize::UDIButton)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(ProfileModelSelectorAction::ToggleThinkingMenu);
+                })
+        });
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let thinking_compact_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("", PromptIconButtonTheme::new(false))
+                .with_icon(Icon::Lightbulb)
+                .with_tooltip("Choose Pi thinking level")
+                .with_size(ButtonSize::UDIButton)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(ProfileModelSelectorAction::ToggleThinkingMenu);
+                })
+        });
+
         let profile_dropdown = ctx.add_typed_action_view(|_ctx| {
             Menu::new()
                 .prevent_interaction_with_other_elements()
@@ -325,9 +362,19 @@ impl ProfileModelSelector {
         });
 
         let model_dropdown = ctx.add_typed_action_view(|_ctx| {
-            Menu::new()
+            let mut menu = Menu::new()
+                .with_menu_variant(MenuVariant::scrollable())
                 .with_ignore_hover_when_covered()
                 .with_safe_triangle()
+                .prevent_interaction_with_other_elements()
+                .with_drop_shadow();
+            menu.set_height(MODEL_MENU_MAX_HEIGHT);
+            menu
+        });
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let thinking_dropdown = ctx.add_typed_action_view(|_ctx| {
+            Menu::new()
                 .prevent_interaction_with_other_elements()
                 .with_drop_shadow()
         });
@@ -396,6 +443,13 @@ impl ProfileModelSelector {
                         }
                     }
                 }
+            }
+        });
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        ctx.subscribe_to_view(&thinking_dropdown, |me, _, event, ctx| {
+            if let MenuEvent::Close { .. } = event {
+                me.set_thinking_menu_visibility(false, ctx);
             }
         });
 
@@ -537,8 +591,14 @@ impl ProfileModelSelector {
             model_button,
             profile_compact_button,
             model_compact_button,
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            thinking_button,
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            thinking_compact_button,
             profile_dropdown,
             model_dropdown,
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            thinking_dropdown,
             model_spec_sidecar: ModelSpecSidecar {
                 dropdown: sidecar_dropdown,
                 hovered_info: None,
@@ -546,6 +606,8 @@ impl ProfileModelSelector {
             },
             is_profile_menu_open: false,
             is_model_menu_open: false,
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            is_thinking_menu_open: false,
             terminal_view_id,
             profile_mouse_state: Default::default(),
             model_mouse_state: Default::default(),
@@ -571,6 +633,10 @@ impl ProfileModelSelector {
 
         self.is_profile_menu_open = is_open;
         self.is_model_menu_open = false;
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        {
+            self.is_thinking_menu_open = false;
+        }
         if is_open {
             ctx.focus(&self.profile_dropdown);
         }
@@ -584,6 +650,10 @@ impl ProfileModelSelector {
         }
         self.is_model_menu_open = is_open;
         self.is_profile_menu_open = false;
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        {
+            self.is_thinking_menu_open = false;
+        }
         if is_open {
             LLMPreferences::handle(ctx).update(ctx, |preferences, _| {
                 preferences.hide_llm_popup(self.terminal_view_id)
@@ -603,7 +673,33 @@ impl ProfileModelSelector {
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_profile_menu_open || self.is_model_menu_open
+        self.is_profile_menu_open
+            || self.is_model_menu_open
+            || {
+                #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+                {
+                    self.is_thinking_menu_open
+                }
+                #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
+                {
+                    false
+                }
+            }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn set_thinking_menu_visibility(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.is_thinking_menu_open == is_open {
+            return;
+        }
+        self.is_thinking_menu_open = is_open;
+        self.is_profile_menu_open = false;
+        self.is_model_menu_open = false;
+        if is_open {
+            ctx.focus(&self.thinking_dropdown);
+        }
+        ctx.emit(ProfileModelSelectorEvent::MenuVisibilityChanged { open: is_open });
+        ctx.notify();
     }
 
     pub fn model_menu_item_position_id(&self, llm_id: &LLMId) -> String {
@@ -613,6 +709,8 @@ impl ProfileModelSelector {
     fn refresh_state(&mut self, ctx: &mut ViewContext<Self>) {
         self.refresh_profile_menu(ctx);
         self.refresh_model_menu(ctx);
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        self.refresh_thinking_menu(ctx);
 
         let profiles_model = AIExecutionProfilesModel::as_ref(ctx);
         {
@@ -662,6 +760,69 @@ impl ProfileModelSelector {
             button.set_label(model_name, ctx);
         });
         ctx.notify();
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn refresh_thinking_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        let compass = CompassSessionsModel::as_ref(ctx);
+        let Some(model) = compass.selected_model() else {
+            return;
+        };
+        let is_lm_studio = model.provider.eq_ignore_ascii_case("lmstudio");
+        let levels = model.supported_thinking_levels();
+        let selected = compass
+            .selected_thinking_level()
+            .filter(|level| levels.contains(level))
+            .or_else(|| levels.first().copied());
+        let items: Vec<MenuItem<ProfileModelSelectorAction>> = levels
+            .into_iter()
+            .map(|level| {
+                let label = if is_lm_studio && level == ThinkingLevel::High {
+                    "On"
+                } else {
+                    level.display_name()
+                };
+                let fields = MenuItemFields::new(label).with_on_select_action(
+                    ProfileModelSelectorAction::SelectCompassThinkingLevel(level),
+                );
+                MenuItem::Item(if selected == Some(level) {
+                    fields.with_icon(Icon::Check)
+                } else {
+                    fields.with_indent()
+                })
+            })
+            .collect();
+        self.thinking_dropdown.update(ctx, |menu, ctx| {
+            menu.set_width(180.);
+            menu.set_items(items, ctx);
+            if let Some(level) = selected {
+                menu.set_selected_by_action(
+                    &ProfileModelSelectorAction::SelectCompassThinkingLevel(level),
+                    ctx,
+                );
+            }
+        });
+        self.thinking_button.update(ctx, |button, ctx| {
+            button.set_label(
+                selected.map_or_else(|| "Thinking".to_owned(), |level| {
+                    let label = if is_lm_studio && level == ThinkingLevel::High {
+                        "On"
+                    } else {
+                        level.display_name()
+                    };
+                    format!("Thinking: {label}")
+                }),
+                ctx,
+            );
+        });
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn should_render_thinking_selector(&self, app: &AppContext) -> bool {
+        FeatureFlag::CompassPiMigration.is_enabled()
+            && CompassSessionsModel::as_ref(app)
+                .selected_model()
+                .is_some_and(|model| model.supported_thinking_levels().len() > 1)
     }
 
     pub fn set_blurred(&mut self, is_blurred: bool, ctx: &mut ViewContext<Self>) {
@@ -1300,6 +1461,35 @@ impl ProfileModelSelector {
         }
     }
 
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn get_thinking_menu_positioning(&self, app: &AppContext) -> OffsetPositioning {
+        let position_id = if self.render_compact {
+            "profile_model_selector_thinking_compact_button"
+        } else {
+            "profile_model_selector_thinking_button"
+        };
+        match self.menu_positioning_provider.menu_position(app) {
+            MenuPositioning::BelowInputBox => {
+                OffsetPositioning::offset_from_save_position_element(
+                    position_id,
+                    vec2f(0., 4.),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::BottomLeft,
+                    ChildAnchor::TopLeft,
+                )
+            }
+            MenuPositioning::AboveInputBox => {
+                OffsetPositioning::offset_from_save_position_element(
+                    position_id,
+                    vec2f(0., -4.),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::TopLeft,
+                    ChildAnchor::BottomLeft,
+                )
+            }
+        }
+    }
+
     fn should_render_model_sidecar_left(&self, position_id: &str, app: &AppContext) -> bool {
         // When AgentView is enabled, the model picker is right-aligned, so we default to
         // showing the sidecar on the left side to avoid overlap.
@@ -1919,6 +2109,13 @@ impl TypedActionView for ProfileModelSelector {
                 });
                 self.set_model_menu_visibility(false, ctx);
             }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            ProfileModelSelectorAction::SelectCompassThinkingLevel(level) => {
+                CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.set_default_thinking_level(*level, ctx);
+                });
+                self.set_thinking_menu_visibility(false, ctx);
+            }
             ProfileModelSelectorAction::SelectAutoModel
             | ProfileModelSelectorAction::SelectReasoningModel(_) => {
                 self.handle_sidecar_selection(ctx);
@@ -1940,6 +2137,10 @@ impl TypedActionView for ProfileModelSelector {
                 } else {
                     self.set_model_menu_visibility(!self.is_model_menu_open, ctx);
                 }
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            ProfileModelSelectorAction::ToggleThinkingMenu => {
+                self.set_thinking_menu_visibility(!self.is_thinking_menu_open, ctx);
             }
         }
     }
@@ -1981,6 +2182,17 @@ impl View for ProfileModelSelector {
         .finish();
         compact_row.add_child(model_button_with_save_position);
 
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        if self.should_render_thinking_selector(app) {
+            compact_row.add_child(
+                SavePosition::new(
+                    ChildView::new(&self.thinking_compact_button).finish(),
+                    "profile_model_selector_thinking_compact_button",
+                )
+                .finish(),
+            );
+        }
+
         let compact_layout = compact_row.finish();
 
         let mut chip_content = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
@@ -2009,6 +2221,27 @@ impl View for ProfileModelSelector {
                 .finish(),
         )
         .finish();
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let unified_chip = if self.should_render_thinking_selector(app) {
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(unified_chip)
+                .with_child(
+                    Container::new(
+                        SavePosition::new(
+                            ChildView::new(&self.thinking_button).finish(),
+                            "profile_model_selector_thinking_button",
+                        )
+                        .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                )
+                .finish()
+        } else {
+            unified_chip
+        };
 
         let content = if self.render_compact {
             compact_layout
@@ -2112,6 +2345,14 @@ impl View for ProfileModelSelector {
                 }
                 _ => (),
             }
+        }
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        if self.is_thinking_menu_open && self.should_render_thinking_selector(app) {
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.thinking_dropdown).finish(),
+                self.get_thinking_menu_positioning(app),
+            );
         }
 
         stack.finish()

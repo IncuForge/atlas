@@ -3,8 +3,22 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::{
-    CompassRuntime, configure_search_backend, delete_session_file_within, parse_stored_session,
+    CompassRuntime, configure_search_backend, delete_session_file_within, module_url_for_path,
+    parse_stored_session,
 };
+
+#[test]
+fn pi_catalog_path_is_passed_to_node_as_a_file_url() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let catalog = directory.path().join("Pi catalog with spaces.js");
+    let module_url = module_url_for_path(&catalog).expect("module URL");
+    let round_trip = url::Url::parse(&module_url)
+        .expect("valid URL")
+        .to_file_path()
+        .expect("file URL");
+
+    assert_eq!(round_trip, catalog);
+}
 
 #[test]
 fn session_deletion_stays_inside_the_pi_session_directory() {

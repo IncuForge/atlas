@@ -1,6 +1,4 @@
-use crate::TelemetryEvent;
 use crate::pane_group::focus_state::PaneFocusHandle;
-use crate::server::telemetry::MCPServerCollectionPaneEntrypoint;
 use crate::settings_view::mcp_servers_page::MCPServersSettingsPage;
 use crate::{
     GlobalResourceHandlesProvider,
@@ -15,7 +13,6 @@ use crate::{
         BackingView, Direction, PaneConfiguration, PaneEvent, SplitPaneState, pane::view,
     },
     settings::{AISettings, BlockVisibilitySettings, SettingsFileError},
-    settings_view::mcp_servers_page::MCPServersSettingsPageEvent,
     terminal::{SizeInfo, model::blockgrid::BlockGrid},
     ui_components::icons,
     util::bindings::{
@@ -31,7 +28,6 @@ use code_page::{CodeSettingsPageAction, CodeSettingsPageEvent};
 use features_page::{FeaturesPageView, FeaturesSettingsPageEvent};
 use itertools::Itertools as _;
 use keybindings::KeybindingsView;
-use mcp_servers_page::MCPServersSettingsPageView;
 use nav::{SettingsNavItem, SettingsUmbrella};
 use pathfinder_geometry::vector::Vector2F;
 use settings_file_footer::{SettingsFooterKind, SettingsFooterMouseStates, render_footer};
@@ -42,7 +38,6 @@ use settings_page::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
-use warp_core::send_telemetry_from_ctx;
 use warp_core::{
     channel::ChannelState, context_flag::ContextFlag, features::FeatureFlag,
     settings::ToggleableSetting as _, ui::theme::color::internal_colors,
@@ -309,7 +304,7 @@ impl FromStr for SettingsSection {
         match s {
             "About" => Ok(Self::About),
             "AI" => Ok(Self::AI),
-            "MCP Servers" => Ok(Self::MCPServers),
+            "MCP Servers" => Ok(Self::AgentMCPServers),
             "Appearance" => Ok(Self::Appearance),
             "Code" => Ok(Self::Code),
             "Features" => Ok(Self::Features),
@@ -1059,12 +1054,6 @@ impl SettingsView {
 
         // Zap Wave 3-1:`platform_page_handle` 随 `platform_page` 一同物理删。
 
-        // MCP Servers page
-        let mcp_servers_page_handle = ctx.add_typed_action_view(MCPServersSettingsPageView::new);
-        ctx.subscribe_to_view(&mcp_servers_page_handle, |me, _, event, ctx| {
-            me.handle_mcp_servers_page_event(event, ctx);
-        });
-
         // Network (HTTP 代理) 设置页。受 FeatureFlag::HttpProxySettings 门控。
         let network_page_handle = ctx.add_typed_action_view(network_page::NetworkPageView::new);
 
@@ -1111,10 +1100,7 @@ impl SettingsView {
             SettingsPage::new(warp_drive_page_handle),
         ];
 
-        settings_pages.extend(vec![
-            SettingsPage::new(mcp_servers_page_handle),
-            SettingsPage::new(about_page_handle),
-        ]);
+        settings_pages.push(SettingsPage::new(about_page_handle));
 
         // 仅在 flag 启用时装配 Network page。
         if warp_core::features::FeatureFlag::HttpProxySettings.is_enabled() {
@@ -1155,6 +1141,7 @@ impl SettingsView {
         // Resolve the initial page: map internal backing-page sections to their default subpage.
         let initial_page = match page {
             Some(SettingsSection::AI) => SettingsSection::WarpAgent,
+            Some(SettingsSection::MCPServers) => SettingsSection::AgentMCPServers,
             Some(section) if section.is_subpage() => section,
             other => other.unwrap_or_default(),
         };
@@ -1326,7 +1313,7 @@ impl SettingsView {
                 // Restore the active subpage after filtering.
                 if is_search_active {
                     let current = self.current_settings_page;
-                    if current.is_ai_subpage() && current != SettingsSection::AgentMCPServers {
+                    if current.is_ai_subpage() {
                         if let Some(subpage) = AISubpage::from_section(current) {
                             self.ai_page_handle.update(ctx, |view, ctx| {
                                 view.set_active_subpage(Some(subpage), ctx);
@@ -1651,23 +1638,6 @@ impl SettingsView {
     // Zap Wave 3-1:`handle_platform_page_event` 随 `platform_page::PlatformPageViewEvent`
     // 一同物理删。
 
-    fn handle_mcp_servers_page_event(
-        &mut self,
-        event: &MCPServersSettingsPageEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            MCPServersSettingsPageEvent::ShowModal => {
-                // Modal rendering is handled in get_modal_content_for_page
-                ctx.notify();
-            }
-            MCPServersSettingsPageEvent::HideModal => {
-                // Modal rendering is handled in get_modal_content_for_page
-                ctx.notify();
-            }
-        }
-    }
-
     pub fn search_for_keybinding(&mut self, keybinding_name: &str, ctx: &mut ViewContext<Self>) {
         self.set_and_refresh_current_page(SettingsSection::Keybindings, ctx);
 
@@ -1741,6 +1711,7 @@ impl SettingsView {
         // External callers should use subpage variants directly.
         let section = match section {
             SettingsSection::AI => SettingsSection::WarpAgent,
+            SettingsSection::MCPServers => SettingsSection::AgentMCPServers,
             other => other,
         };
 
@@ -1776,7 +1747,7 @@ impl SettingsView {
         // and auto-expand the umbrella containing it.
         if section.is_subpage() {
             // AI subpages: update the AI page's subpage mode.
-            if section.is_ai_subpage() && section != SettingsSection::AgentMCPServers {
+            if section.is_ai_subpage() {
                 let subpage = AISubpage::from_section(section);
                 self.ai_page_handle.update(ctx, |view, ctx| {
                     view.set_active_subpage(subpage, ctx);
@@ -1845,26 +1816,16 @@ impl SettingsView {
         }
     }
 
-    /// Open the MCP servers page, optionally to list page or edit page.
-    /// If `autoinstall_gallery_title` is provided, triggers auto-install of the specified gallery MCP.
+    /// Open Compass's Pi-native MCP page.
     pub fn open_mcp_servers_page(
         &mut self,
-        page: MCPServersSettingsPage,
-        autoinstall_gallery_title: Option<&str>,
+        _page: MCPServersSettingsPage,
+        _autoinstall_gallery_title: Option<&str>,
         ctx: &mut ViewContext<Self>,
     ) {
-        // Navigate to the AgentMCPServers subpage (under the Agents umbrella).
+        // MCP capabilities belong to Pi packages. The legacy Atlas MCP gallery is intentionally
+        // not updated here; Compass recommends and detects Pi's MCP adapter instead.
         self.set_and_refresh_current_page(SettingsSection::AgentMCPServers, ctx);
-        if let Some(mcp_page) = self.settings_page(SettingsSection::MCPServers) {
-            if let SettingsPageViewHandle::MCPServers(view) = &mcp_page.view_handle {
-                view.update(ctx, |view, ctx| {
-                    view.update_page(page, ctx);
-                    if let Some(title) = autoinstall_gallery_title {
-                        view.autoinstall_from_gallery(title, ctx);
-                    }
-                })
-            }
-        }
     }
 
     /// Updates the PS1 prompt that is shown on the Appearance page.
@@ -2345,15 +2306,6 @@ impl TypedActionView for SettingsView {
         match action {
             SettingsAction::SelectAndRefresh(section) => {
                 self.set_and_refresh_current_page_internal(*section, false, true, ctx);
-
-                if *section == SettingsSection::MCPServers {
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::MCPServerCollectionPaneOpened {
-                            entrypoint: MCPServerCollectionPaneEntrypoint::MCPSettingsTab,
-                        },
-                        ctx
-                    );
-                }
             }
             SettingsAction::ToggleUmbrella(nav_index) => {
                 if let Some(SettingsNavItem::Umbrella(umbrella)) =

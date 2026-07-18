@@ -147,6 +147,24 @@ impl SettingsWidget for CompassProvidersWidget {
                 ));
             }
             CompassCatalogStatus::Ready => {
+                if let Some(warning) = model.catalog_warning() {
+                    column.add_child(
+                        Container::new(
+                            Flex::column()
+                                .with_child(body("Provider catalog is incomplete", appearance))
+                                .with_child(muted(warning, appearance))
+                                .finish(),
+                        )
+                        .with_margin_bottom(12.)
+                        .with_uniform_padding(10.)
+                        .with_background(appearance.theme().surface_1())
+                        .with_border(
+                            Border::all(1.).with_border_fill(appearance.theme().outline()),
+                        )
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                        .finish(),
+                    );
+                }
                 let mut providers = BTreeMap::<&str, Vec<_>>::new();
                 for item in model.catalog() {
                     providers.entry(&item.provider).or_default().push(item);

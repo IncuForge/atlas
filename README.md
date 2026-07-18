@@ -42,9 +42,17 @@ Atlas does not add an Atlas, Compass, Zap, Oz, or Warp system prompt to Pi reque
 
 For the detailed feature and ownership model, see [Using Compass with Pi](docs/compass.md). Current development priorities are tracked in the [roadmap](docs/roadmap.md), and users coming from an upstream terminal can consult the [migration guide](docs/migrate-from-warp.md).
 
+## Install requirements
+
+Atlas does not bundle Pi. Before opening Compass, install the current Pi coding agent using Pi's official installer and complete at least one provider setup in Pi. The Pi 0.80 release line requires Node.js 22.19 or newer. On Windows, install Git for Windows as well so Pi has the Bash environment it expects.
+
+Atlas discovers `pi` from the user's login-shell `PATH`. If Pi is installed somewhere unusual, set `ATLAS_PI_BINARY` to the full Pi executable path before launching Atlas. Then open **Settings → Agents → Providers** to verify the detected Pi version, configure an API provider or local endpoint, or follow Pi's sign-in flow for a subscription-backed provider.
+
+Current community builds are unsigned. macOS may require approval in **Privacy & Security**, and Windows may show a SmartScreen prompt. Linux desktop builds currently target x86_64 systems compatible with the Ubuntu 22.04 generation or newer.
+
 ## Getting started for development
 
-1. Install the Pi coding agent separately. Atlas will discover `pi` on your `PATH`; set `ATLAS_PI_BINARY` if it lives elsewhere.
+1. Install the Pi coding agent separately using the requirements above.
 2. Build and run Atlas:
 
    ```bash

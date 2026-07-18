@@ -14,6 +14,8 @@ This separation means Pi can be upgraded without rebuilding Atlas.
 
 The Providers page checks the local `pi` executable at startup and reports its detected version and compatibility. If Pi is not on `PATH`, set `ATLAS_PI_BINARY` to its executable. A failed provider-catalog load remains visible rather than continuously retrying; use **Retry** when Pi has been installed, upgraded, or reconfigured. **Copy diagnostics** copies only the local Pi version/path and catalog error so it can be included in a bug report.
 
+Atlas puts a deadline on Pi version, provider-catalogue, and command-inventory checks so a broken extension cannot leave the settings interface loading indefinitely. The provider catalogue uses a file URL when reading Pi's installed built-in models, including on Windows; if a nonstandard Pi installation does not expose that catalogue, Atlas keeps configured RPC models visible and reports that the list is incomplete.
+
 ## Providers and models
 
 The Providers page reads the provider and model catalogue exposed by the installed Pi agent. It can present providers before they are configured, save API credentials and optional endpoint overrides through Pi's configuration, check connectivity, and select the active model.
@@ -21,6 +23,10 @@ The Providers page reads the provider and model catalogue exposed by the install
 Not every provider uses an API key. OAuth and subscription-backed providers must use the authentication flow supported by Pi and the upstream service. Atlas should not present a subscription login as if it were a conventional metered API credential.
 
 Pi remains the source of truth. Provider or model changes made through Pi outside Atlas become visible to Compass when its state is refreshed or a new session is started.
+
+Compass serializes the selected provider, model, and thinking level immediately before each prompt, so an existing conversation can switch models without being recreated. Pi rejection is surfaced as a conversation error instead of silently sending the prompt to the previous model.
+
+Thinking choices come from Pi's model metadata. Models with provider-specific levels expose only those levels; LM Studio reasoning models use an **Off/On** control, with **On** mapped to Pi's `high` level. Models that do not advertise reasoning show no thinking control.
 
 ## Packages, extensions, skills, and themes
 

@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use pi_rpc::ThinkingLevel;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +21,54 @@ pub struct CompassModelInfo {
     pub max_tokens: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl CompassModelInfo {
+    pub fn supported_thinking_levels(&self) -> Vec<ThinkingLevel> {
+        if !self.reasoning {
+            return Vec::new();
+        }
+        if self.provider.eq_ignore_ascii_case("lmstudio") {
+            return vec![ThinkingLevel::Off, ThinkingLevel::High];
+        }
+
+        let mapping = self
+            .extra
+            .get("thinkingLevelMap")
+            .and_then(Value::as_object);
+        let mut levels: Vec<_> = ThinkingLevel::STANDARD
+            .into_iter()
+            .filter(|level| {
+                mapping
+                    .and_then(|mapping| mapping.get(level.as_str()))
+                    .is_none_or(|value| !value.is_null())
+            })
+            .collect();
+        for level in [ThinkingLevel::Xhigh, ThinkingLevel::Max] {
+            if mapping
+                .and_then(|mapping| mapping.get(level.as_str()))
+                .is_some_and(|value| !value.is_null())
+            {
+                levels.push(level);
+            }
+        }
+        levels
+    }
+
+    pub fn clamp_thinking_level(&self, requested: ThinkingLevel) -> Option<ThinkingLevel> {
+        let supported = self.supported_thinking_levels();
+        if supported.contains(&requested) {
+            return Some(requested);
+        }
+        let requested_index = ThinkingLevel::ALL
+            .iter()
+            .position(|level| *level == requested)?;
+        ThinkingLevel::ALL[requested_index..]
+            .iter()
+            .chain(ThinkingLevel::ALL[..requested_index].iter().rev())
+            .copied()
+            .find(|level| supported.contains(level))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

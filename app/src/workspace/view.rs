@@ -14968,14 +14968,14 @@ impl Workspace {
         self.open_settings_pane(section, Some(search_query), ctx);
     }
 
-    /// Opens the MCP servers settings page, optionally triggering auto-install of a gallery MCP.
+    /// Opens Compass's Pi-native MCP settings page.
     pub fn open_mcp_servers_page(
         &mut self,
         page: MCPServersSettingsPage,
         autoinstall_gallery_title: Option<&str>,
         ctx: &mut ViewContext<Self>,
     ) {
-        self.show_settings_with_section(Some(SettingsSection::MCPServers), ctx);
+        self.show_settings_with_section(Some(SettingsSection::AgentMCPServers), ctx);
 
         self.settings_pane.update(ctx, |view, ctx| {
             view.open_mcp_servers_page(page, autoinstall_gallery_title, ctx);
@@ -15269,12 +15269,18 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         match event {
-            ZapLaunchModalEvent::Close | ZapLaunchModalEvent::OpenCompassSetup => {
+            ZapLaunchModalEvent::Close => {
                 OneTimeModalModel::handle(ctx).update(ctx, |model, ctx| {
                     model.mark_zap_launch_modal_dismissed(ctx);
                 });
                 self.focus_active_tab(ctx);
                 ctx.notify();
+            }
+            ZapLaunchModalEvent::OpenCompassSetup => {
+                OneTimeModalModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.mark_zap_launch_modal_dismissed(ctx);
+                });
+                self.show_settings_with_section(Some(SettingsSection::AgentProviders), ctx);
             }
         }
     }

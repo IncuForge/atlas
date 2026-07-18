@@ -10,6 +10,7 @@ This roadmap describes the direction of the Atlas integration rather than commit
 - Pi remains external and independently upgradeable; Atlas does not patch Pi or its packages.
 - Pi owns providers, authentication, models, sessions, compaction, extensions, skills, prompt templates, themes, and package installation.
 - Atlas presents Pi providers and model catalogues graphically, including credentials, endpoint overrides, health checks, and model selection.
+- Provider discovery supports Windows npm launchers and file URLs, reports incomplete nonstandard installations, and times out stalled Pi inventory requests.
 - Atlas reads the live Pi package catalogue and delegates one-click package installation to Pi.
 - Web search and MCP are optional Pi package capabilities, with `pi-search-hub` and `pi-mcp-adapter` presented as recommendations rather than mandatory dependencies.
 - Atlas workspaces can retain the Pi session file and working directory needed to resume a Compass conversation.
@@ -22,6 +23,7 @@ This roadmap describes the direction of the Atlas integration rather than commit
 ### Reliability and compatibility
 
 - Exercise session restoration across app restarts, renamed directories, missing session files, and Pi upgrades.
+- Test clean packaged installations on physical Windows and macOS systems in addition to CI coverage.
 - Improve capability negotiation and error messages when the installed Pi version lacks an RPC command Compass expects.
 - Test provider-specific authentication paths, including OAuth and subscription-backed services, without treating them as API-key providers.
 - Expand regression coverage for streaming, tool events, compaction, cancellation, and session switching.

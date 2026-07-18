@@ -4,17 +4,21 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use compass_core::{
     CompassCommandInfo, CompassEvent, CompassModelInfo, CompassSession, decode_available_models,
     decode_commands, decode_rpc_state,
 };
-use pi_rpc::{PiCompatibility, PiLaunchOptions, PiRuntimeProbe, ProcessError, RequestId};
+use pi_rpc::{
+    PiCompatibility, PiLaunchOptions, PiRuntimeProbe, ProcessError, RequestId, ThinkingLevel,
+};
 
 use crate::util::path::resolve_executable_in_path;
 
 const PI_BINARY_ENVIRONMENT_VARIABLE: &str = "ATLAS_PI_BINARY";
+const PI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PI_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CompassRuntime {
@@ -34,7 +38,9 @@ pub(crate) struct CompassCatalogSnapshot {
     pub models: Vec<CompassModelInfo>,
     pub available_models: HashSet<String>,
     pub selected_model: Option<CompassModelInfo>,
+    pub thinking_level: Option<ThinkingLevel>,
     pub provider_configs: HashMap<String, CompassProviderConfig>,
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,13 +113,16 @@ impl CompassRuntime {
     }
 
     pub(crate) async fn inspect(&self) -> CompassRuntimeStatus {
-        match self.launch_options(None).probe().await {
-            Ok(probe) => match probe.compatibility {
+        match tokio::time::timeout(PI_PROBE_TIMEOUT, self.launch_options(None).probe()).await {
+            Ok(Ok(probe)) => match probe.compatibility {
                 PiCompatibility::RequiresUpgrade => CompassRuntimeStatus::UpgradeRequired(probe),
                 PiCompatibility::Tested => CompassRuntimeStatus::Ready(probe),
                 PiCompatibility::NewerUntested => CompassRuntimeStatus::NewerUntested(probe),
             },
-            Err(error) => CompassRuntimeStatus::Unavailable(runtime_setup_message(&error)),
+            Ok(Err(error)) => CompassRuntimeStatus::Unavailable(runtime_setup_message(&error)),
+            Err(_) => CompassRuntimeStatus::Unavailable(
+                "Pi timed out while Atlas was checking its version".to_owned(),
+            ),
         }
     }
 
@@ -132,7 +141,7 @@ impl CompassRuntime {
         options.persist_session = false;
         let session = CompassSession::launch(&options).map_err(|error| error.to_string())?;
         let (mut process, mut writer, mut reader) = session.into_parts();
-        let result = async {
+        let result = tokio::time::timeout(PI_RPC_TIMEOUT, async {
             writer
                 .get_available_models(Some(RequestId::new("atlas-catalog-models")))
                 .await
@@ -143,6 +152,7 @@ impl CompassRuntime {
                 .map_err(|error| error.to_string())?;
             let mut models = None;
             let mut selected_model = None;
+            let mut thinking_level = None;
             let mut state_loaded = false;
             loop {
                 let event = reader
@@ -167,9 +177,9 @@ impl CompassRuntime {
                             Some(decode_available_models(data).map_err(|error| error.to_string())?);
                     }
                     "get_state" => {
-                        selected_model = decode_rpc_state(data)
-                            .map_err(|error| error.to_string())?
-                            .model;
+                        let state = decode_rpc_state(data).map_err(|error| error.to_string())?;
+                        selected_model = state.model;
+                        thinking_level = state.thinking_level.parse().ok();
                         state_loaded = true;
                     }
                     _ => continue,
@@ -180,7 +190,15 @@ impl CompassRuntime {
                             .iter()
                             .map(|model| model_key(&model.provider, &model.id))
                             .collect();
-                        let mut catalog = self.load_builtin_models().await.unwrap_or_default();
+                        let (mut catalog, warning) = match self.load_builtin_models().await {
+                            Ok(catalog) => (catalog, None),
+                            Err(error) => (
+                                Vec::new(),
+                                Some(format!(
+                                    "Atlas could only load configured Pi models: {error}"
+                                )),
+                            ),
+                        };
                         let mut catalog_keys: HashSet<_> = catalog
                             .iter()
                             .map(|model| model_key(&model.provider, &model.id))
@@ -194,13 +212,17 @@ impl CompassRuntime {
                             models: catalog,
                             available_models,
                             selected_model,
+                            thinking_level,
                             provider_configs: load_provider_configs(),
+                            warning,
                         });
                     }
                 }
             }
-        }
-        .await;
+        })
+        .await
+        .map_err(|_| "Pi timed out while loading its model catalog".to_owned())
+        .and_then(|result| result);
         if let Err(error) = process.terminate() {
             log::debug!("Compass catalog Pi process already exited: {error}");
         }
@@ -212,7 +234,7 @@ impl CompassRuntime {
         options.persist_session = false;
         let session = CompassSession::launch(&options).map_err(|error| error.to_string())?;
         let (mut process, mut writer, mut reader) = session.into_parts();
-        let result = async {
+        let result = tokio::time::timeout(PI_RPC_TIMEOUT, async {
             writer
                 .get_commands(Some(RequestId::new("atlas-commands")))
                 .await
@@ -239,8 +261,10 @@ impl CompassRuntime {
                     .ok_or_else(|| "Pi returned an empty command inventory".to_owned())?;
                 return decode_commands(data).map_err(|error| error.to_string());
             }
-        }
-        .await;
+        })
+        .await
+        .map_err(|_| "Pi timed out while loading its commands".to_owned())
+        .and_then(|result| result);
         if let Err(error) = process.terminate() {
             log::debug!("Compass command-inventory Pi process already exited: {error}");
         }
@@ -257,7 +281,7 @@ impl CompassRuntime {
         &self,
         provider: String,
         model_id: String,
-    ) -> Result<CompassModelInfo, String> {
+    ) -> Result<(CompassModelInfo, Option<ThinkingLevel>), String> {
         let mut options = self.launch_options(None);
         options.persist_session = false;
         let session = CompassSession::launch(&options).map_err(|error| error.to_string())?;
@@ -271,6 +295,7 @@ impl CompassRuntime {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
+            let mut selected_model = None;
             loop {
                 let event = reader
                     .next_event()
@@ -280,23 +305,87 @@ impl CompassRuntime {
                 let CompassEvent::CommandResponse(response) = event else {
                     continue;
                 };
-                if response.command != "set_model" {
-                    continue;
-                }
                 if !response.success {
                     return Err(response
                         .error
-                        .unwrap_or_else(|| "Pi rejected the selected model".to_owned()));
+                        .unwrap_or_else(|| format!("Pi rejected {}", response.command)));
                 }
-                let data = response
-                    .data
-                    .ok_or_else(|| "Pi returned an empty model selection response".to_owned())?;
-                return serde_json::from_value(data).map_err(|error| error.to_string());
+                match response.command.as_str() {
+                    "set_model" => {
+                        let data = response.data.ok_or_else(|| {
+                            "Pi returned an empty model selection response".to_owned()
+                        })?;
+                        selected_model = Some(
+                            serde_json::from_value(data).map_err(|error| error.to_string())?,
+                        );
+                        writer
+                            .get_state(Some(RequestId::new("atlas-model-thinking-state")))
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                    "get_state" => {
+                        let Some(selected_model) = selected_model.take() else {
+                            continue;
+                        };
+                        let data = response.data.ok_or_else(|| {
+                            "Pi returned an empty state after selecting the model".to_owned()
+                        })?;
+                        let state = decode_rpc_state(data).map_err(|error| error.to_string())?;
+                        return Ok((selected_model, state.thinking_level.parse().ok()));
+                    }
+                    _ => continue,
+                }
             }
         }
         .await;
         if let Err(error) = process.terminate() {
             log::debug!("Compass model-selection Pi process already exited: {error}");
+        }
+        result
+    }
+
+    pub(crate) async fn set_default_thinking_level(
+        &self,
+        level: ThinkingLevel,
+    ) -> Result<(), String> {
+        let mut options = self.launch_options(None);
+        options.persist_session = false;
+        let session = CompassSession::launch(&options).map_err(|error| error.to_string())?;
+        let (mut process, mut writer, mut reader) = session.into_parts();
+        let result = async {
+            writer
+                .set_thinking_level(
+                    Some(RequestId::new("atlas-set-default-thinking-level")),
+                    level,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            loop {
+                let event = reader
+                    .next_event()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        "Pi exited before confirming the thinking level".to_owned()
+                    })?;
+                let CompassEvent::CommandResponse(response) = event else {
+                    continue;
+                };
+                if response.command != "set_thinking_level" {
+                    continue;
+                }
+                return if response.success {
+                    Ok(())
+                } else {
+                    Err(response.error.unwrap_or_else(|| {
+                        "Pi rejected the selected thinking level".to_owned()
+                    }))
+                };
+            }
+        }
+        .await;
+        if let Err(error) = process.terminate() {
+            log::debug!("Compass thinking-level Pi process already exited: {error}");
         }
         result
     }
@@ -387,13 +476,14 @@ impl CompassRuntime {
         if !catalog.is_file() {
             return Err("This Pi installation does not expose its built-in catalog".to_owned());
         }
+        let catalog_url = module_url_for_path(&catalog)?;
         let script = "const m=await import(process.argv[1]);console.log(JSON.stringify(m.getBuiltinProviders().flatMap(p=>m.getBuiltinModels(p))))";
         let mut command = command::r#async::Command::new(node);
         command
             .arg("--input-type=module")
             .arg("-e")
             .arg(script)
-            .arg(catalog);
+            .arg(catalog_url);
         if let Some(path) = &self.path_env {
             command.env("PATH", path);
         }
@@ -425,6 +515,12 @@ impl CompassRuntime {
                 .map(|binary| binary.into_owned())
         })
     }
+}
+
+fn module_url_for_path(path: &Path) -> Result<String, String> {
+    url::Url::from_file_path(path)
+        .map(String::from)
+        .map_err(|_| format!("Could not convert {} to a file URL", path.display()))
 }
 
 pub(crate) fn model_key(provider: &str, model_id: &str) -> String {

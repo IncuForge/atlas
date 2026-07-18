@@ -8,7 +8,7 @@ use compass_core::{
     CompassEvent, CompassModelInfo, CompassReader, CompassRpcState, CompassWriter,
 };
 use futures::lock::Mutex;
-use pi_rpc::RequestId;
+use pi_rpc::{RequestId, ThinkingLevel};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use warpui::r#async::executor::BackgroundTask;
@@ -130,7 +130,11 @@ pub(crate) struct CompassSessionsModel {
     available_models: HashSet<String>,
     provider_configs: HashMap<String, CompassProviderConfig>,
     selected_model: Option<CompassModelInfo>,
+    selected_thinking_level: Option<ThinkingLevel>,
+    model_selection_generation: u64,
+    thinking_selection_generation: u64,
     catalog_error: Option<String>,
+    catalog_warning: Option<String>,
     runtime_status: Option<CompassRuntimeStatus>,
     runtime_checking: bool,
     provider_messages: HashMap<String, String>,
@@ -173,7 +177,11 @@ impl CompassSessionsModel {
             available_models: HashSet::new(),
             provider_configs: HashMap::new(),
             selected_model: None,
+            selected_thinking_level: None,
+            model_selection_generation: 0,
+            thinking_selection_generation: 0,
             catalog_error: None,
+            catalog_warning: None,
             runtime_status: None,
             runtime_checking: false,
             provider_messages: HashMap::new(),
@@ -211,6 +219,10 @@ impl CompassSessionsModel {
         self.catalog_error.as_deref()
     }
 
+    pub(crate) fn catalog_warning(&self) -> Option<&str> {
+        self.catalog_warning.as_deref()
+    }
+
     pub(crate) fn runtime_status(&self) -> Option<&CompassRuntimeStatus> {
         self.runtime_status.as_ref()
     }
@@ -244,7 +256,6 @@ impl CompassSessionsModel {
                 model.runtime_status = Some(status);
                 ctx.emit(CompassSessionsEvent::RuntimeStatusUpdated);
                 model.refresh_catalog(ctx);
-                model.refresh_commands(ctx);
                 ctx.notify();
             },
         );
@@ -287,6 +298,10 @@ impl CompassSessionsModel {
 
     pub(crate) fn selected_model(&self) -> Option<&CompassModelInfo> {
         self.selected_model.as_ref()
+    }
+
+    pub(crate) fn selected_thinking_level(&self) -> Option<ThinkingLevel> {
+        self.selected_thinking_level
     }
 
     pub(crate) fn commands(&self) -> &[CompassCommandInfo] {
@@ -434,21 +449,92 @@ impl CompassSessionsModel {
         ctx: &mut ModelContext<Self>,
     ) {
         self.catalog_error = None;
+        self.model_selection_generation = self.model_selection_generation.saturating_add(1);
+        let selection_generation = self.model_selection_generation;
+        let previous_model = self.selected_model.clone();
+        if let Some(selected) = self
+            .catalog
+            .iter()
+            .find(|model| model.provider == provider && model.id == model_id)
+            .cloned()
+        {
+            self.selected_thinking_level = self
+                .selected_thinking_level
+                .and_then(|level| selected.clamp_thinking_level(level));
+            self.selected_model = Some(selected);
+        }
         let runtime = self.runtime.clone();
         ctx.spawn(
             async move { runtime.set_default_model(provider, model_id).await },
-            |model, result, ctx| {
+            move |model, result, ctx| {
+                if model.model_selection_generation != selection_generation {
+                    return;
+                }
                 match result {
-                    Ok(selected) => {
+                    Ok((selected, thinking_level)) => {
+                        let thinking_level = thinking_level
+                            .and_then(|level| selected.clamp_thinking_level(level));
                         model.apply_model_to_live_sessions(&selected, ctx);
+                        if let Some(level) = thinking_level {
+                            model.apply_thinking_level_to_live_sessions(level, ctx);
+                        }
                         model.selected_model = Some(selected);
+                        model.selected_thinking_level = thinking_level;
                     }
-                    Err(message) => model.catalog_error = Some(message),
+                    Err(message) => {
+                        model.selected_model = previous_model;
+                        model.catalog_error = Some(message);
+                    }
                 }
                 ctx.emit(CompassSessionsEvent::CatalogUpdated);
                 ctx.notify();
             },
         );
+        ctx.emit(CompassSessionsEvent::CatalogUpdated);
+        ctx.notify();
+    }
+
+    pub(crate) fn set_default_thinking_level(
+        &mut self,
+        level: ThinkingLevel,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let supported = self
+            .selected_model
+            .as_ref()
+            .is_some_and(|model| model.supported_thinking_levels().contains(&level));
+        if !supported {
+            return;
+        }
+
+        self.catalog_error = None;
+        self.thinking_selection_generation = self.thinking_selection_generation.saturating_add(1);
+        let selection_generation = self.thinking_selection_generation;
+        let previous_level = self.selected_thinking_level;
+        self.selected_thinking_level = Some(level);
+        let runtime = self.runtime.clone();
+        ctx.spawn(
+            async move { runtime.set_default_thinking_level(level).await },
+            move |model, result, ctx| {
+                if model.thinking_selection_generation != selection_generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        model.apply_thinking_level_to_live_sessions(level, ctx);
+                        model.selected_thinking_level = Some(level);
+                    }
+                    Err(message) => {
+                        model.selected_thinking_level = previous_level;
+                        model.catalog_error = Some(message);
+                    }
+                }
+                ctx.emit(CompassSessionsEvent::CatalogUpdated);
+                ctx.notify();
+            },
+        );
+        ctx.emit(CompassSessionsEvent::CatalogUpdated);
+        ctx.notify();
     }
 
     pub(crate) fn save_provider_config(
@@ -590,6 +676,42 @@ impl CompassSessionsModel {
         }
     }
 
+    fn apply_thinking_level_to_live_sessions(
+        &mut self,
+        level: ThinkingLevel,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|(conversation_id, session)| {
+                (
+                    *conversation_id,
+                    session.generation,
+                    Arc::clone(&session.writer),
+                )
+            })
+            .collect();
+        for (conversation_id, generation, writer) in sessions {
+            let request_id = self.next_request_id("set-thinking-level");
+            ctx.spawn(
+                async move {
+                    writer
+                        .lock()
+                        .await
+                        .set_thinking_level(Some(request_id), level)
+                        .await
+                        .map_err(|error| error.to_string())
+                },
+                move |model, result, ctx| {
+                    if let Err(message) = result {
+                        model.fail_session(conversation_id, generation, message, ctx);
+                    }
+                },
+            );
+        }
+    }
+
     pub(crate) fn refresh_catalog(&mut self, ctx: &mut ModelContext<Self>) {
         if matches!(
             self.catalog_status,
@@ -599,6 +721,7 @@ impl CompassSessionsModel {
         }
         self.catalog_status = CompassCatalogStatus::Loading;
         self.catalog_error = None;
+        self.catalog_warning = None;
         let runtime = self.runtime.clone();
         ctx.spawn(
             async move { runtime.load_model_catalog().await },
@@ -608,7 +731,15 @@ impl CompassSessionsModel {
                         model.catalog = snapshot.models;
                         model.available_models = snapshot.available_models;
                         model.provider_configs = snapshot.provider_configs;
+                        model.selected_thinking_level = snapshot.selected_model.as_ref().and_then(
+                            |selected| {
+                                snapshot
+                                    .thinking_level
+                                    .and_then(|level| selected.clamp_thinking_level(level))
+                            },
+                        );
                         model.selected_model = snapshot.selected_model;
+                        model.catalog_warning = snapshot.warning;
                         model.catalog_status = CompassCatalogStatus::Ready;
                     }
                     Err(message) => {
@@ -707,7 +838,14 @@ impl CompassSessionsModel {
         if !self.sessions.contains_key(&conversation_id) {
             self.start_session(conversation_id, working_directory, ctx)?;
         }
+        let model_request_id = self.next_request_id("prompt-model");
+        let thinking_request_id = self.next_request_id("prompt-thinking");
         let request_id = self.next_request_id("prompt");
+        let selected_model = self
+            .selected_model
+            .as_ref()
+            .map(|model| (model.provider.clone(), model.id.clone()));
+        let selected_thinking_level = self.selected_thinking_level;
         let Some(session) = self.sessions.get_mut(&conversation_id) else {
             return Err("Compass session is not running".to_owned());
         };
@@ -725,9 +863,20 @@ impl CompassSessionsModel {
         let writer = Arc::clone(&session.writer);
         ctx.spawn(
             async move {
+                let mut writer = writer.lock().await;
+                if let Some((provider, model_id)) = selected_model {
+                    writer
+                        .set_model(Some(model_request_id), provider, model_id)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                if let Some(level) = selected_thinking_level {
+                    writer
+                        .set_thinking_level(Some(thinking_request_id), level)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
                 writer
-                    .lock()
-                    .await
                     .prompt(Some(request_id), message, Vec::new(), None)
                     .await
                     .map_err(|error| error.to_string())
@@ -923,6 +1072,35 @@ impl CompassSessionsModel {
             return;
         };
         match &event {
+            CompassEvent::CommandResponse(response)
+                if !response.success
+                    && matches!(response.command.as_str(), "set_model" | "set_thinking_level") =>
+            {
+                let message = response
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| format!("Pi rejected {}", response.command));
+                if let Some(mut bridge) = session.response.take() {
+                    bridge.fail(message.clone());
+                }
+                session.state.status = CompassSessionStatus::Failed;
+                session.state.last_error = Some(message);
+            }
+            CompassEvent::CommandResponse(response)
+                if response.success && response.command == "set_model" =>
+            {
+                if let Some(data) = response.data.as_ref() {
+                    if let Ok(model) =
+                        serde_json::from_value::<CompassModelInfo>(data.clone())
+                    {
+                        log::info!(
+                            "Compass Pi session switched to {}/{}",
+                            model.provider,
+                            model.id
+                        );
+                    }
+                }
+            }
             CompassEvent::AssistantDelta { kind, delta, .. } => {
                 if let Some(response) = &mut session.response {
                     match kind {
@@ -1123,7 +1301,9 @@ impl CompassSessionState {
             CompassEvent::CommandResponse(response) => {
                 self.last_error = response.error.clone();
             }
-            CompassEvent::AgentStarted => self.status = CompassSessionStatus::Running,
+            CompassEvent::AgentStarted if self.status != CompassSessionStatus::Failed => {
+                self.status = CompassSessionStatus::Running
+            }
             CompassEvent::AgentSettled if self.status != CompassSessionStatus::Failed => {
                 self.status = CompassSessionStatus::Settled
             }

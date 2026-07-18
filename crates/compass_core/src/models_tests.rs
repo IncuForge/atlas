@@ -1,6 +1,8 @@
 use serde_json::json;
 
-use super::{decode_available_models, decode_rpc_state, decode_session_stats};
+use pi_rpc::ThinkingLevel;
+
+use super::{CompassModelInfo, decode_available_models, decode_rpc_state, decode_session_stats};
 
 #[test]
 fn decodes_pi_model_catalog_and_preserves_unknown_fields() {
@@ -70,4 +72,67 @@ fn decodes_pi_context_usage_from_session_stats() {
     assert_eq!(usage.tokens, Some(60000));
     assert_eq!(usage.context_window, 200000);
     assert_eq!(usage.percent, Some(30.0));
+}
+
+#[test]
+fn derives_only_the_thinking_levels_supported_by_pi_model_metadata() {
+    let model: CompassModelInfo = serde_json::from_value(json!({
+        "id": "reasoner",
+        "name": "Reasoner",
+        "api": "openai-responses",
+        "provider": "example",
+        "reasoning": true,
+        "thinkingLevelMap": {
+            "minimal": null,
+            "xhigh": "xhigh",
+            "max": null
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        model.supported_thinking_levels(),
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+        ]
+    );
+}
+
+#[test]
+fn hides_thinking_for_non_reasoning_models() {
+    let model: CompassModelInfo = serde_json::from_value(json!({
+        "id": "plain",
+        "name": "Plain",
+        "api": "openai-completions",
+        "provider": "example",
+        "reasoning": false
+    }))
+    .unwrap();
+
+    assert!(model.supported_thinking_levels().is_empty());
+}
+
+#[test]
+fn exposes_lm_studio_reasoning_as_an_on_off_control() {
+    let model: CompassModelInfo = serde_json::from_value(json!({
+        "id": "local-reasoner",
+        "name": "Local Reasoner",
+        "api": "openai-completions",
+        "provider": "lmstudio",
+        "reasoning": true
+    }))
+    .unwrap();
+
+    assert_eq!(
+        model.supported_thinking_levels(),
+        vec![ThinkingLevel::Off, ThinkingLevel::High]
+    );
+    assert_eq!(
+        model.clamp_thinking_level(ThinkingLevel::Medium),
+        Some(ThinkingLevel::High)
+    );
 }
