@@ -196,6 +196,10 @@ impl BlocklistAIPermissions {
             directory_allowlist: self.get_read_files_allowlist_for_profile(ctx, profile_id),
             mcp_allowlist: self.get_mcp_allowlist_for_profile(ctx, profile_id),
             mcp_denylist: self.get_mcp_denylist_for_profile(ctx, profile_id),
+            compass_mcp_allowlist: profile_data.compass_mcp_allowlist.clone(),
+            compass_mcp_denylist: profile_data.compass_mcp_denylist.clone(),
+            compass_skill_allowlist: profile_data.compass_skill_allowlist.clone(),
+            compass_skill_denylist: profile_data.compass_skill_denylist.clone(),
             computer_use: self.get_computer_use_setting_for_profile(ctx, profile_id),
             ask_user_question: self.get_ask_user_question_setting_for_profile(ctx, profile_id),
 

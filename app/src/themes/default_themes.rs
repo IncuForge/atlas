@@ -666,19 +666,36 @@ pub(super) fn phenomenon() -> WarpTheme {
     )
 }
 
-pub(super) fn greece() -> WarpTheme {
+pub(super) fn herakles() -> WarpTheme {
     WarpTheme::new(
-        Fill::Solid(ColorU::black()),
-        ColorU::from_u32(0xF5F7FAFF),
+        Fill::Solid(ColorU::from_u32(0x03070BFF)),
+        ColorU::white(),
         Fill::Solid(ColorU::from_u32(0x35A9E0FF)),
         None,
         Some(Details::Darker),
         dark_mode_colors(),
         Some(Image {
-            source: bundled_or_fetched_asset!("jpg/greece_bg.jpg"),
-            opacity: 48,
+            source: bundled_or_fetched_asset!("jpg/herakles_dark_bg.jpg"),
+            opacity: 36,
         }),
-        Some("Greece".to_string()),
+        Some("Herakles".to_string()),
+        None,
+    )
+}
+
+pub(super) fn herakles_light() -> WarpTheme {
+    WarpTheme::new(
+        Fill::Solid(ColorU::from_u32(0xF3F6F8FF)),
+        ColorU::from_u32(0x151A20FF),
+        Fill::Solid(ColorU::from_u32(0x087EBAFF)),
+        None,
+        Some(Details::Lighter),
+        light_mode_colors(),
+        Some(Image {
+            source: bundled_or_fetched_asset!("jpg/herakles_light_bg.jpg"),
+            opacity: 28,
+        }),
+        Some("Herakles Light".to_string()),
         None,
     )
 }

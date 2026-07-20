@@ -3,7 +3,7 @@
 #include "environment.iss"
 
 #define MyAppPublisher "Atlas"
-#define MyAppURL "https://zap.zerx.dev/"
+#define MyAppURL "https://atlas-terminal.pages.dev/"
 #ifndef MyAppName
   #define MyAppName "WarpDev"
 #endif

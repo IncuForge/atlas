@@ -1,7 +1,6 @@
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::settings_view::mcp_servers_page::MCPServersSettingsPage;
 use crate::{
-    GlobalResourceHandlesProvider,
     ai::execution_profiles::profiles::ClientProfileId,
     appearance::Appearance,
     editor::{
@@ -10,16 +9,17 @@ use crate::{
     },
     menu::{self, Menu, MenuItem, MenuItemFields},
     pane_group::{
-        BackingView, Direction, PaneConfiguration, PaneEvent, SplitPaneState, pane::view,
+        pane::view, BackingView, Direction, PaneConfiguration, PaneEvent, SplitPaneState,
     },
     settings::{AISettings, BlockVisibilitySettings, SettingsFileError},
-    terminal::{SizeInfo, model::blockgrid::BlockGrid},
+    terminal::{model::blockgrid::BlockGrid, SizeInfo},
     ui_components::icons,
     util::bindings::{
-        BindingGroup, CustomAction, custom_tag_to_keystroke, keybinding_name_to_display_string,
+        custom_tag_to_keystroke, keybinding_name_to_display_string, BindingGroup, CustomAction,
     },
     view_components::ToastFlavor,
     workspace::WorkspaceAction,
+    GlobalResourceHandlesProvider,
 };
 use about_page::AboutPageView;
 use ai_page::{AISettingsPageAction, AISettingsPageEvent, AISettingsPageView, AISubpage};
@@ -30,10 +30,10 @@ use itertools::Itertools as _;
 use keybindings::KeybindingsView;
 use nav::{SettingsNavItem, SettingsUmbrella};
 use pathfinder_geometry::vector::Vector2F;
-use settings_file_footer::{SettingsFooterKind, SettingsFooterMouseStates, render_footer};
+use settings_file_footer::{render_footer, SettingsFooterKind, SettingsFooterMouseStates};
 use settings_page::{
-    HEADER_PADDING, MatchData, SettingsPage, SettingsPageEvent, SettingsPageMeta,
-    SettingsPageViewHandle,
+    MatchData, SettingsPage, SettingsPageEvent, SettingsPageMeta, SettingsPageViewHandle,
+    HEADER_PADDING,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,18 +46,18 @@ use warp_editor::editor::NavigationKey;
 use warpify_page::{WarpifyPageAction, WarpifyPageView};
 use warpui::Element;
 use warpui::{
-    Action, AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, UpdateView as _,
-    View, ViewContext, ViewHandle,
     elements::{
-        Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle,
-        ClippedScrollable, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-        DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex, MainAxisSize,
-        OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, SavePosition,
-        ScrollbarWidth, Shrinkable, Stack, Text, get_rich_content_position_id,
+        get_rich_content_position_id, Align, Border, ChildAnchor, ChildView, Clipped,
+        ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container, CornerRadius,
+        CrossAxisAlignment, DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex,
+        MainAxisSize, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+        SavePosition, ScrollbarWidth, Shrinkable, Stack, Text,
     },
     fonts::{Properties, Weight},
     id,
     keymap::{ContextPredicate, EnabledPredicate, FixedBinding},
+    Action, AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, UpdateView as _,
+    View, ViewContext, ViewHandle,
 };
 
 mod about_page;
@@ -66,6 +66,8 @@ mod ai_page;
 mod appearance_page;
 mod cloud_sync_page;
 mod code_page;
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+mod compass_model_sets_widget;
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
 mod compass_packages_widget;
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
@@ -98,8 +100,8 @@ pub(crate) use ai_page::cli_agent_settings_widget_id;
 pub use code_page::CodeSettingsPageView;
 pub use features_page::FeaturesPageAction;
 pub use settings_page::{
-    AdditionalInfo, InputListItem, LocalOnlyIconState, ToggleState, render_body_item_label,
-    render_info_icon, render_input_list, render_separator,
+    render_body_item_label, render_info_icon, render_input_list, render_separator, AdditionalInfo,
+    InputListItem, LocalOnlyIconState, ToggleState,
 };
 
 /// Original sidebar width used when the settings-file footer is not
@@ -178,6 +180,7 @@ pub enum SettingsSection {
     #[default]
     WarpAgent,
     AgentProfiles,
+    AgentModelSets,
     AgentMCPServers,
     /// 自定义 AI 提供商配置(BYOP),Agents 二级菜单的 Providers 子页。
     AgentProviders,
@@ -217,6 +220,7 @@ impl Display for SettingsSection {
             SettingsSection::AI => crate::t!("settings-section-ai"),
             SettingsSection::WarpAgent => crate::t!("settings-section-warp-agent"),
             SettingsSection::AgentProfiles => crate::t!("settings-section-agent-profiles"),
+            SettingsSection::AgentModelSets => "Model Sets".to_owned(),
             SettingsSection::AgentMCPServers => crate::t!("settings-section-agent-mcp-servers"),
             SettingsSection::AgentProviders => crate::t!("settings-section-agent-providers"),
             SettingsSection::AgentSessions => "Sessions".to_owned(),
@@ -253,6 +257,7 @@ impl SettingsSection {
             self,
             Self::WarpAgent
                 | Self::AgentProfiles
+                | Self::AgentModelSets
                 | Self::AgentMCPServers
                 | Self::AgentProviders
                 | Self::AgentSessions
@@ -283,6 +288,7 @@ impl SettingsSection {
         &[
             Self::WarpAgent,
             Self::AgentProfiles,
+            Self::AgentModelSets,
             Self::AgentProviders,
             Self::AgentSessions,
             Self::AgentPackages,
@@ -314,6 +320,7 @@ impl FromStr for SettingsSection {
             // This page was called "Oz" at one point, keep for backward compatibility.
             "Oz" | "Zap Agent" => Ok(Self::WarpAgent),
             "Profiles" | "AgentProfiles" => Ok(Self::AgentProfiles),
+            "Model Sets" | "AgentModelSets" => Ok(Self::AgentModelSets),
             "MCP servers" | "AgentMCPServers" => Ok(Self::AgentMCPServers),
             "Providers" | "AgentProviders" => Ok(Self::AgentProviders),
             "Sessions" | "AgentSessions" => Ok(Self::AgentSessions),
@@ -1489,7 +1496,11 @@ impl SettingsView {
             );
         }
 
-        if items.is_empty() { None } else { Some(items) }
+        if items.is_empty() {
+            None
+        } else {
+            Some(items)
+        }
     }
 
     fn context_menu_items(&self, ctx: &mut ViewContext<Self>) -> Vec<MenuItem<SettingsAction>> {

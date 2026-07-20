@@ -1,166 +1,123 @@
-# Contributing to Zap
+# Contributing to Atlas
 
-Thanks for helping improve Zap! This guide explains how to open issues, propose changes, and get your work reviewed.
+Thank you for helping improve Atlas. Atlas is maintained by a very small team, so contributions that move the project forward without compromising its local-first, privacy-conscious design are especially valuable.
 
-## TL;DR
+## Before you contribute
 
-- Bug fixes are welcome for any issue. All bugs are marked as `ready-to-implement`.
-- Feature requests must be marked `ready-to-spec` or `ready-to-implement` before PRs are accepted.
-- Specs are the place where technical and design discussion on larger issues happen.
-- Oz automatically triages incoming issues and reviews open PRs.
+Please keep these expectations in mind:
 
-## How Contributing to Zap Works
+- Atlas releases updates when they are ready and when maintainers have time to review, test, and package them. There is no fixed release cadence or guaranteed response time.
+- The team is also exploring other projects and technical areas. Issues and pull requests may take time to review, even when they are useful and well prepared.
+- Opening an issue or pull request does not guarantee that a change will be accepted or shipped.
+- Contributions should align with Atlas's direction. A focused change that fits the project is easier to review and maintain than a broad rewrite.
+- Please be patient and kind. We are doing our best to build Atlas sustainably, and community help is sincerely appreciated.
 
-Zap's contribution model is shaped by Oz, an agent that automates parts of triage, spec writing, implementation, and review. Compared with a typical open-source repository, a few things work differently here:
+## Project direction
 
-- **Issues are the starting point for everything.** Discussion, scoping, and design happen on the issue before any PR is opened.
-- **Feature requests differ from bug fixes:**
-  - Features are gated by readiness labels — `ready-to-spec`, then `ready-to-implement` once the design is settled — that signal when contributors can pick up the work. Discussion alone is not approval to begin work.
-  - Feature work needs a written spec first: feature requests go through a spec PR (a *product spec* + *tech spec* committed under [`specs/`](specs/)) before any code is written.
-  - Bug fixes skip both steps; they are implicitly `ready-to-implement` once triaged.
-- **Review is largely automated.** When you open a PR, Oz is auto-assigned and produces an initial review. Once Oz approves, it automatically requests a follow-up review from a Zap team subject-matter expert — you do not need to assign human reviewers yourself.
+Atlas is a local-first terminal and agentic workspace. Compass is its graphical interface for the independently installed [Pi](https://pi.dev) coding agent.
 
-### Readiness labels
+Good contributions generally support one or more of these goals:
 
-The Zap team applies one of the following labels when an issue is ready for contribution:
+- Improve the terminal, workspace, or cross-platform desktop experience.
+- Improve Compass's presentation of Pi providers, models, sessions, packages, extensions, skills, and commands.
+- Strengthen reliability, performance, accessibility, privacy, or platform compatibility.
+- Remove unused inherited behavior, branding, telemetry, or agent integrations that Atlas no longer supports.
+- Improve documentation, testing, onboarding, or contributor experience.
 
-- **`ready-to-spec`** — The problem is understood but the design is open. Open a spec PR with a *product spec* (`product.md`) and a *tech spec* (`tech.md`) under [`specs/`](specs/) — see [Opening a Spec PR](#opening-a-spec-pr) for what goes in each. This label is **reserved for feature requests**.
-- **`ready-to-implement`** — The design is settled. Open a code PR. **All triaged bug reports are implicitly `ready-to-implement`** once accepted — you don't need to wait for an explicit label on a confirmed bug.
-- **`needs-mocks`** — Design mocks are required before implementation can begin. Wait for the Zap team to land them.
+Please preserve the following boundaries:
 
-Anyone can pick up a ready issue — readiness labels are not assignments, and the best implementation wins through normal review. If an issue has been sitting un-triaged or you'd like readiness re-evaluated, mention **@oss-maintainers** in a comment to flag it for the team.
+- Do not modify, vendor, or fork Pi source code. Atlas integrates with Pi through its public CLI, JSON-RPC, configuration, session, and package interfaces.
+- Do not inject Atlas, Compass, Warp, Zap, or Oz system prompts into Pi.
+- Do not add telemetry, analytics, crash uploads, or background reporting.
+- Do not introduce an Atlas-operated model gateway, account requirement, or proprietary agent lock-in.
+- Keep user-facing text and project documentation in English unless a maintainer who understands another language can confidently author and review it.
 
-## Contribution Flow
+See [README.md](README.md), [AGENTS.md](AGENTS.md), and [Using Compass with Pi](docs/compass.md) for more context.
 
-Steps owned by you (the contributor) are shown in yellow; steps owned by the Zap team or Oz are shown in blue.
+## Issues
 
-```mermaid
-flowchart TD
-    A[File an issue] --> B{Zap team triages}
-    B -- ready-to-spec<br/>(feature requests) --> C[Open spec PR<br/>product.md + tech.md]
-    B -- needs-mocks --> D[Design mocks produced]
-    D --> E[Open code PR]
-    C -- specs approved --> E
-    B -- ready-to-implement<br/>(incl. all triaged bugs) --> E
-    E --> F[Oz review → SME review → CI → merge]
-
-    classDef contributor fill:#fef3c7,stroke:#b45309,color:#78350f;
-    classDef warpTeam fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a;
-    class A,C,E contributor;
-    class B,D,F warpTeam;
-```
-
-## Filing a Good Issue
-
-Search [existing issues](https://github.com/incuforge/atlas/issues) before filing to avoid duplicates. Use the issue templates when filing.
-
-If you're already running Zap, the fastest way to file is the `/feedback` command — it opens a public GitHub issue with relevant context (logs, environment details) automatically attached.
+Search [existing issues](https://github.com/IncuForge/atlas/issues) before opening a new one.
 
 ### Bug reports
 
-A good bug report includes:
+Include:
 
-- A clear title and a one-paragraph summary of the problem.
-- Steps to reproduce (with a minimal example where possible).
-- Expected vs. actual behavior.
-- Zap version and OS (see `Settings → About`).
-- Logs, screenshots, or screen recordings when relevant.
+- A clear summary of the problem.
+- Steps to reproduce it.
+- Expected and actual behavior.
+- Atlas version, operating system, and architecture.
+- Relevant logs, screenshots, or screen recordings with secrets removed.
+- Whether the behavior occurs in a local debug build, a packaged release, or both.
+- For Compass issues, the Pi version and provider type when relevant. Never post API keys or credentials.
 
-Once an issue is triaged as a bug (by Oz's triage agent or a maintainer), it is implicitly **`ready-to-implement`** — you can pick it up and open a code PR without waiting for a separate label.
+Security vulnerabilities must follow [SECURITY.md](SECURITY.md) and should not be reported in a public issue.
 
 ### Feature requests
 
-A good feature request describes the user-facing problem before any proposed implementation. Include:
+Describe the user problem first, then the proposed behavior. Explain how it fits Atlas's local-first terminal and Pi integration. Mockups and examples are welcome when the request affects the interface.
 
-- The user need or pain point, and who experiences it.
-- The current behavior and why it falls short.
-- A sketch of the desired behavior or workflow (a short example or mock is helpful but not required).
-- Any relevant constraints (compatibility, related features, prior art, etc.).
+For a substantial feature, please wait for maintainer feedback before investing in a large implementation. This reduces the chance of building something the project cannot adopt or maintain.
 
-Feature requests are the path that goes through the spec flow: a maintainer applies **`ready-to-spec`** when the problem is understood and the design is open for contributors. From there, the next step is a spec PR — not a code PR.
+## Pull requests
 
-Automated triage may add informational labels (`area:*`, `repro:*`, etc.). Those do not affect readiness.
+1. Start from the current `main` branch.
+2. Keep the pull request focused on one logical change.
+3. Link the relevant issue, or explain the problem directly when the change is small.
+4. Add or update the smallest useful tests and documentation.
+5. Run the relevant validation commands.
+6. Explain what changed, why it changed, and any platform behavior you could not verify.
 
-## Opening a Spec PR
+Maintainers may ask for a change to be narrowed, redesigned, or split before it can be merged. Reviews and merges happen as team availability permits. Please do not repeatedly ping maintainers for status; a concise follow-up after a reasonable interval is welcome.
 
-Issues labeled `ready-to-spec` need a spec before code can begin. A spec consists of two short documents committed under [`specs/GH<issue-number>/`](specs/):
+Contributions made with a coding agent are welcome, but the contributor remains responsible for understanding, testing, and explaining the submitted change. Do not include generated changes that you have not reviewed.
 
-- **`product.md`** (the *product spec*) — Defines the desired behavior from the consumer's perspective (the user, an API caller, a CLI user, etc.) and stays out of implementation detail. The core is a numbered list of **testable behavior invariants** covering the happy path, user-visible states, inputs and responses, and edge cases (empty / error / loading, cancellation, offline, permission denied, races, accessibility). Optional sections: problem statement, goals / non-goals, Figma link, open questions.
-- **`tech.md`** (the *tech spec*) — The implementation plan, grounded in this codebase. Required sections: **Context** (the current system and relevant files with line references), **Proposed changes** (modules touched, new types / APIs / state, data flow, tradeoffs), and **Testing and validation** (how each invariant from the product spec will be verified). Optional: end-to-end flow, Mermaid diagrams, risks, parallelization, follow-ups.
+## Development setup
 
-To open a spec PR:
+Atlas uses an external Pi installation; it does not bundle Pi. Install Pi separately using its official instructions before testing Compass.
 
-1. Add `specs/GH<issue-number>/product.md` and `specs/GH<issue-number>/tech.md`. See [`specs/GH408/`](specs/GH408/), [`specs/GH1063/`](specs/GH1063/), and [`specs/GH1066/`](specs/GH1066/) for examples of well-structured specs, and browse the rest of [`specs/`](specs/) for more. The [`/write-product-spec`](.agents/skills/write-product-spec/SKILL.md) and [`/write-tech-spec`](.agents/skills/write-tech-spec/SKILL.md) skills are available to scaffold these for you.
-2. Use the PR as the home for product and technical discussion.
-3. Once the specs are approved, implementation generally continues on the same PR. In rarer cases — for example, if a large spec is merged on its own so the implementation can be broken up — it can move to a linked follow-up PR.
-
-## Opening a Code PR
-
-For issues labeled `ready-to-implement` (this includes any triaged bug):
-
-1. Branch from `master`.
-2. Implement the change and add tests (see [Testing](#testing)).
-3. Run `./script/presubmit` and fix any failures before pushing.
-4. Open a PR using the [pull request template](.github/pull_request_template.md) and add a changelog entry (`CHANGELOG-NEW-FEATURE`, `CHANGELOG-IMPROVEMENT`, or `CHANGELOG-BUG-FIX`); omit only for docs-only or refactoring-only changes.
-5. Keep the PR focused on a single logical change and merge `master` in before the PR enters review.
-
-You **do not need to manually request reviewers**. Oz is auto-assigned to PRs that target a ready issue and produces an initial review. After Oz approves, it automatically requests a follow-up review from the appropriate Zap team subject-matter expert.
-
-After you push changes that address Oz's feedback, comment `/oz-review` on the PR to request a re-review — you can do this up to **three times** per PR. If something looks stuck or you need more reviews than that, mention **@oss-maintainers** on the PR to escalate to the team.
-
-## Using a Coding Agent
-
-You can use **any coding agent** to implement a contribution — for example, Zap's built-in agent, Claude Code, Codex, Gemini CLI, or others — or no agent at all. This repository ships agent-readable context (skills under [`.agents/skills/`](.agents/skills/), specs under [`specs/`](specs/), and [`WARP.md`](WARP.md)) that any harness supporting these formats can pick up.
-
-If you'd rather have an **Oz cloud agent** implement a ready issue for you, mention **@oss-maintainers** on the issue to request it. Approved requests run **for free** on complimentary Oz credits — you don't need to set up your own Oz account or pay for compute.
-
-## Becoming a Collaborator
-
-Contributors with several merged PRs may be invited to become collaborators. Collaborators receive expanded permissions including the ability to:
-
-- Assign Oz to work on issues by mentioning `@oz` in a comment on any issue that has a readiness label.
-- Use complimentary Oz credits for contributions to this repository.
-- Apply and manage issue labels.
-
-## Development Setup
-
-See [README.md](README.md) and [WARP.md](WARP.md) for the full engineering guide. Quick start:
+From the repository root:
 
 ```bash
-./script/bootstrap   # platform-specific setup
-cargo run            # build and run Zap
-./script/presubmit   # fmt, clippy, and tests
+./script/bootstrap
+cargo run -p warp --bin atlas
 ```
 
-## Testing
+Large Rust builds can consume substantial disk space. The repository's recommended validation command disables incremental compilation:
 
-Tests are required for most code changes:
+```bash
+CARGO_INCREMENTAL=0 cargo check -p warp --bin atlas
+```
 
-- **Bug fixes** should include a regression test that would have caught the bug.
-- **Algorithmic or non-trivial logic** needs unit tests.
-- **User-facing flows** should have end-to-end coverage under [`crates/integration/`](crates/integration/) whenever the behavior can be exercised that way. The bar is high-quality coverage of the changes you ship — with agent-driven development the expectation is more integration tests, not just coverage of P0 paths. If a flow is worth shipping, it's usually worth an integration test.
+Run formatting and focused tests appropriate to your change. Before opening a pull request, also run:
 
-Run unit tests with `cargo nextest run`. See [WARP.md](WARP.md) for more detail.
+```bash
+cargo fmt --all -- --check
+git diff --check
+```
 
-## Code Style
+Broader test suites are valuable when the scope warrants them, but a focused test that covers the changed behavior is preferable to unrelated test churn.
 
-- `cargo fmt` and `cargo clippy --workspace --all-targets --all-features --tests -- -D warnings` must pass.
-- Prefer imports over path qualifiers, inline format args (`println!("{x}")`), and exhaustive `match` over `_` wildcards.
-- See [WARP.md](WARP.md) for the full style guide, including WarpUI patterns and terminal model locking rules.
+## Code and documentation style
 
-## Commit and Branch Conventions
+- Follow [AGENTS.md](AGENTS.md), including the Pi integration and privacy boundaries.
+- Reuse existing components and patterns before adding abstractions or dependencies.
+- Preserve unrelated work in the repository.
+- Keep platform-specific behavior behind the appropriate platform boundary.
+- Use `Atlas` for the application and `Compass` for its Pi-powered agent workspace.
+- Do not present inherited Warp or Zap services as Atlas features.
+- Write commit messages that explain both what changed and why.
 
-- Branch names should be prefixed with your handle (e.g. `alice/fix-parser`).
-- Commit messages should explain *what* and *why*, not just *what*.
+## Upstream acknowledgement
 
-## Code of Conduct
+Atlas stands on substantial work by the communities behind:
 
-This project adopts the [Contributor Covenant](https://www.contributor-covenant.org/) (v2.1) as its code of conduct. All contributors and maintainers are expected to follow it in every project space. See [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for the full text.
+- [Warp Terminal](https://github.com/warpdotdev/Warp), which provides the original terminal architecture and desktop workspace foundation.
+- [Zap Terminal](https://github.com/zerx-lab/zap), the local-first fork on which Atlas is based.
+- [Pi](https://pi.dev), the independent coding-agent runtime used by Compass.
+- The maintainers and authors of packages in the [Pi ecosystem](https://pi.dev/packages).
 
-## Reporting Security Issues
+We preserve and appreciate those credits, but Atlas has its own contribution process. Contributors are not expected to use upstream Warp, Zap, or Oz workflows when working on this repository.
 
-See [`SECURITY.md`](SECURITY.md) for our security disclosure policy and private reporting channels. **Do not open public issues for security vulnerabilities.**
+## Code of conduct
 
-## Getting Help
-
-- Open a [GitHub issue](https://github.com/incuforge/atlas/issues) for bugs or feature requests.
+Atlas follows the [Contributor Covenant](https://www.contributor-covenant.org/) v2.1. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for the full policy.

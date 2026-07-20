@@ -14,6 +14,6 @@ pub use process::{
     ProcessError,
 };
 pub use protocol::{
-    Command, Event, ExtensionUiRequest, ImageContent, Incoming, RequestId, Response,
+    Command, Event, ExtensionUiRequest, ImageContent, Incoming, QueueMode, RequestId, Response,
     StreamingBehavior, ThinkingLevel, encode_command,
 };

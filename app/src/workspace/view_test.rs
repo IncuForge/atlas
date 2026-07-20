@@ -1,5 +1,4 @@
 use super::*;
-use crate::ai::AIRequestUsageModel;
 use crate::ai::blocklist::{BlocklistAIHistoryModel, BlocklistAIPermissions};
 use crate::ai::document::ai_document_model::AIDocumentModel;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
@@ -7,6 +6,7 @@ use crate::ai::facts::manager::AIFactManager;
 use crate::ai::llms::LLMPreferences;
 use crate::ai::restored_conversations::RestoredAgentConversations;
 use crate::ai::skills::SkillManager;
+use crate::ai::AIRequestUsageModel;
 use crate::auth::UserUid;
 use crate::cloud_object::model::persistence::ObjectStoreModel;
 use crate::cloud_object::model::view::ObjectStoreViewModel;
@@ -24,10 +24,10 @@ use crate::terminal::shared_session::protocol::SessionSourceType;
 use crate::terminal::shared_session::protocol::{ParticipantId, ParticipantList};
 #[cfg(feature = "local_fs")]
 use crate::user_config::tab_configs_dir;
-#[cfg(feature = "local_fs")]
-use repo_metadata::RepoMetadataModel;
 use repo_metadata::repositories::DetectedRepositories;
 use repo_metadata::watcher::DirectoryWatcher;
+#[cfg(feature = "local_fs")]
+use repo_metadata::RepoMetadataModel;
 use std::collections::HashMap;
 use std::sync::Arc;
 use watcher::HomeDirectoryWatcher;
@@ -36,8 +36,8 @@ use crate::cloud_object::update_manager::UpdateManager;
 use crate::server::experiments::ServerExperiments;
 
 use crate::settings::PrivacySettings;
-use crate::settings_view::DisplayCount;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
+use crate::settings_view::DisplayCount;
 use crate::system::SystemStats;
 use crate::tab_configs::tab_config::{TabConfigPaneNode, TabConfigPaneType};
 use crate::terminal::history::History;
@@ -50,12 +50,11 @@ use crate::workspaces::user_workspaces::UserWorkspaces;
 use crate::terminal::local_tty::spawner::PtySpawner;
 use crate::terminal::shared_session::{SharedSessionScrollbackType, SharedSessionStatus};
 
-use crate::ObjectActions;
 use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::ambient_agents::github_auth_notifier::GitHubAuthNotifier;
 use crate::ai::mcp::{
-    FileBasedMCPManager, FileMCPWatcher, gallery::MCPGalleryManager,
-    templatable_manager::TemplatableMCPServerManager,
+    gallery::MCPGalleryManager, templatable_manager::TemplatableMCPServerManager,
+    FileBasedMCPManager, FileMCPWatcher,
 };
 use crate::resource_center::Tip;
 use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
@@ -63,7 +62,8 @@ use crate::test_util::settings::initialize_settings_for_tests;
 use crate::undo_close::UndoCloseSettings;
 use crate::warp_managed_paths_watcher::WarpManagedPathsWatcher;
 use crate::workflows::local_workflows::LocalWorkflows;
-use crate::{GlobalResourceHandlesProvider, experiments, workspace};
+use crate::ObjectActions;
+use crate::{experiments, workspace, GlobalResourceHandlesProvider};
 
 // Zap(本地化,Phase 5):`PreferencesSyncer` 已物理删除。
 
@@ -72,7 +72,7 @@ use ai::project_context::model::ProjectContextModel;
 use pane_group::{NotebookPane, PaneState, SplitPaneState, TerminalPaneId};
 use terminal::view::ActiveSessionState;
 use warpui::AddSingletonModel;
-use warpui::{App, ViewHandle, platform::WindowStyle};
+use warpui::{platform::WindowStyle, App, ViewHandle};
 
 fn initialize_app(app: &mut App) {
     initialize_settings_for_tests(app);
@@ -727,11 +727,9 @@ fn test_workspace_sessions_retrieves_tabs() {
                 .map(|tab| tab.read(ctx, |tab, _ctx| tab.pane_id_by_index(0).unwrap()))
                 .expect("WindowId was not retrieved.");
 
-            assert!(
-                workspace
-                    .workspace_sessions(ctx.window_id(), ctx)
-                    .any(|x| { x.pane_view_locator().pane_id == pane_id })
-            );
+            assert!(workspace
+                .workspace_sessions(ctx.window_id(), ctx)
+                .any(|x| { x.pane_view_locator().pane_id == pane_id }));
 
             // Add a tab and check if workspace_sessions finds the second session from the new tab.
             workspace.add_terminal_tab(false, ctx);
@@ -740,11 +738,9 @@ fn test_workspace_sessions_retrieves_tabs() {
                 .map(|tab| tab.read(ctx, |tab, _ctx| tab.pane_id_by_index(0).unwrap()))
                 .expect("WindowId was not retrieved.");
 
-            assert!(
-                workspace
-                    .workspace_sessions(ctx.window_id(), ctx)
-                    .any(|x| { x.pane_view_locator().pane_id == new_pane_id })
-            );
+            assert!(workspace
+                .workspace_sessions(ctx.window_id(), ctx)
+                .any(|x| { x.pane_view_locator().pane_id == new_pane_id }));
         });
     });
 }
@@ -769,11 +765,9 @@ fn test_workspace_sessions_retrieves_panes() {
                 .get_pane_group_view(0)
                 .map(|tab| tab.read(ctx, |tab, _ctx| tab.pane_id_by_index(1).unwrap()))
                 .expect("WindowId was not retrieved.");
-            assert!(
-                workspace
-                    .workspace_sessions(ctx.window_id(), ctx)
-                    .any(|x| { x.pane_view_locator().pane_id == new_pane_id })
-            );
+            assert!(workspace
+                .workspace_sessions(ctx.window_id(), ctx)
+                .any(|x| { x.pane_view_locator().pane_id == new_pane_id }));
         });
     });
 }
@@ -1982,11 +1976,9 @@ fn test_vertical_tabs_panel_restored_open_when_show_in_restored_windows_enabled(
         app.update(|ctx| {
             TabSettings::handle(ctx).update(ctx, |settings, ctx| {
                 report_if_error!(settings.use_vertical_tabs.set_value(true, ctx));
-                report_if_error!(
-                    settings
-                        .show_vertical_tab_panel_in_restored_windows
-                        .set_value(true, ctx)
-                );
+                report_if_error!(settings
+                    .show_vertical_tab_panel_in_restored_windows
+                    .set_value(true, ctx));
             });
         });
 
@@ -2365,11 +2357,9 @@ fn test_vertical_tabs_context_menu_does_not_show_hover_only_tab_bar() {
 
         workspace.update(&mut app, |workspace, ctx| {
             TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                report_if_error!(
-                    settings
-                        .workspace_decoration_visibility
-                        .set_value(WorkspaceDecorationVisibility::OnHover, ctx)
-                );
+                report_if_error!(settings
+                    .workspace_decoration_visibility
+                    .set_value(WorkspaceDecorationVisibility::OnHover, ctx));
                 report_if_error!(settings.use_vertical_tabs.set_value(true, ctx));
             });
             workspace.should_show_ai_assistant_warm_welcome = false;
@@ -2394,11 +2384,9 @@ fn test_standard_tab_context_menu_shows_hover_only_tab_bar() {
 
         workspace.update(&mut app, |workspace, ctx| {
             TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                report_if_error!(
-                    settings
-                        .workspace_decoration_visibility
-                        .set_value(WorkspaceDecorationVisibility::OnHover, ctx)
-                );
+                report_if_error!(settings
+                    .workspace_decoration_visibility
+                    .set_value(WorkspaceDecorationVisibility::OnHover, ctx));
             });
             workspace.should_show_ai_assistant_warm_welcome = false;
 

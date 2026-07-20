@@ -15,7 +15,9 @@ use crate::editor::{EditorView, SingleLineEditorOptions, TextColors, TextOptions
 use crate::ui_components::icons::Icon;
 
 use super::ai_page::{AISettingsPageAction, AISettingsPageView};
-use super::settings_page::{SettingsWidget, build_sub_header};
+use super::settings_page::{
+    render_sub_header_with_description, render_sub_sub_header, SettingsWidget,
+};
 
 const PI_PACKAGES_URL: &str = "https://pi.dev/packages";
 
@@ -53,6 +55,8 @@ fn search_editor(
 pub(super) struct CompassSessionsWidget {
     resume_buttons: RefCell<HashMap<String, MouseStateHandle>>,
     delete_buttons: RefCell<HashMap<String, MouseStateHandle>>,
+    refresh_buttons: RefCell<HashMap<String, MouseStateHandle>>,
+    fork_buttons: RefCell<HashMap<String, MouseStateHandle>>,
 }
 
 impl CompassSessionsWidget {
@@ -60,6 +64,8 @@ impl CompassSessionsWidget {
         Self {
             resume_buttons: RefCell::new(HashMap::new()),
             delete_buttons: RefCell::new(HashMap::new()),
+            refresh_buttons: RefCell::new(HashMap::new()),
+            fork_buttons: RefCell::new(HashMap::new()),
         }
     }
 
@@ -75,6 +81,22 @@ impl CompassSessionsWidget {
         self.delete_buttons
             .borrow_mut()
             .entry(session_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn refresh_button(&self, session_id: &str) -> MouseStateHandle {
+        self.refresh_buttons
+            .borrow_mut()
+            .entry(session_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn fork_button(&self, entry_id: &str) -> MouseStateHandle {
+        self.fork_buttons
+            .borrow_mut()
+            .entry(entry_id.to_owned())
             .or_default()
             .clone()
     }
@@ -94,12 +116,160 @@ impl SettingsWidget for CompassSessionsWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let model = CompassSessionsModel::as_ref(app);
-        let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "Pi Sessions", None).finish())
-            .with_child(body(
-                "Resume sessions created by Pi in any terminal, or permanently delete their shared Pi session files. A permanent deletion affects every terminal using this Pi installation.",
+        let mut column = Flex::column();
+        column.add_child(render_sub_header_with_description(
+            appearance,
+            "Pi Sessions",
+            "Resume sessions created by Pi in any terminal, or permanently delete their shared Pi session files. A permanent deletion affects every terminal using this Pi installation.",
+        ));
+
+        let live_sessions = model.live_sessions();
+        if !live_sessions.is_empty() {
+            column.add_child(render_sub_sub_header(
+                appearance,
+                "Current Compass sessions",
+                None,
+            ));
+        }
+        for live in live_sessions {
+            let conversation_id = live.conversation_id;
+            let key = conversation_id.to_string();
+            let title = live
+                .state
+                .rpc_state
+                .as_ref()
+                .and_then(|state| state.session_name.as_deref())
+                .unwrap_or("Active Pi session")
+                .to_owned();
+            let model_name = live
+                .state
+                .rpc_state
+                .as_ref()
+                .and_then(|state| state.model.as_ref())
+                .map(|model| format!("{}/{}", model.provider, model.id))
+                .unwrap_or_else(|| "No model selected".to_owned());
+            let context = live
+                .state
+                .session_stats
+                .as_ref()
+                .and_then(|stats| stats.context_usage.as_ref())
+                .map(|usage| {
+                    let percent = usage.percent.unwrap_or_default();
+                    let tokens = usage.tokens.unwrap_or_default();
+                    format!(
+                        "Context: {tokens} / {} tokens ({percent:.0}%)",
+                        usage.context_window
+                    )
+                })
+                .unwrap_or_else(|| "Context: waiting for Pi".to_owned());
+            let activity = if live.state.is_compacting {
+                "Compacting context".to_owned()
+            } else if !live.state.follow_up_queue.is_empty()
+                || !live.state.steering_queue.is_empty()
+            {
+                format!(
+                    "Queued: {} steering, {} follow-up",
+                    live.state.steering_queue.len(),
+                    live.state.follow_up_queue.len()
+                )
+            } else {
+                format!("Status: {:?}", live.state.status)
+            };
+            let mut details = Flex::column()
+                .with_child(body(title, appearance))
+                .with_child(
+                    Container::new(muted(
+                        live.working_directory.display().to_string(),
+                        appearance,
+                    ))
+                    .with_margin_top(4.)
+                    .finish(),
+                )
+                .with_child(
+                    Container::new(muted(model_name, appearance))
+                        .with_margin_top(4.)
+                        .finish(),
+                )
+                .with_child(
+                    Container::new(muted(format!("{context}  ·  {activity}"), appearance))
+                        .with_margin_top(4.)
+                        .finish(),
+                );
+
+            if let Some(tree) = &live.state.session_tree {
+                details.add_child(
+                    Container::new(muted(
+                        format!(
+                            "Session tree: {} entries  ·  leaf {}",
+                            session_tree_entry_count(tree),
+                            tree.get("leafId")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("none")
+                        ),
+                        appearance,
+                    ))
+                    .with_margin_top(4.)
+                    .finish(),
+                );
+            }
+
+            for (entry_id, text) in live.state.fork_messages.iter().take(8) {
+                let fork_conversation_id = conversation_id;
+                let fork_entry_id = entry_id.clone();
+                details.add_child(
+                    Container::new(
+                        Flex::row()
+                            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                            .with_child(
+                                Expanded::new(1., muted(truncate_text(text, 72), appearance))
+                                    .finish(),
+                            )
+                            .with_child(
+                                appearance
+                                    .ui_builder()
+                                    .button(ButtonVariant::Outlined, self.fork_button(entry_id))
+                                    .with_centered_text_label("Fork here".to_owned())
+                                    .build()
+                                    .on_click(move |ctx, _, _| {
+                                        ctx.dispatch_typed_action(
+                                            AISettingsPageAction::ForkPiSession {
+                                                conversation_id: fork_conversation_id,
+                                                entry_id: fork_entry_id.clone(),
+                                            },
+                                        );
+                                    })
+                                    .finish(),
+                            )
+                            .finish(),
+                    )
+                    .with_margin_top(8.)
+                    .finish(),
+                );
+            }
+
+            let refresh_conversation_id = conversation_id;
+            column.add_child(card(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(icon_tile(Icon::History, appearance))
+                    .with_child(Expanded::new(1., details.finish()).finish())
+                    .with_child(
+                        appearance
+                            .ui_builder()
+                            .button(ButtonVariant::Secondary, self.refresh_button(&key))
+                            .with_centered_text_label("Refresh tree".to_owned())
+                            .build()
+                            .on_click(move |ctx, _, _| {
+                                ctx.dispatch_typed_action(AISettingsPageAction::RefreshPiSession(
+                                    refresh_conversation_id,
+                                ));
+                            })
+                            .finish(),
+                    )
+                    .finish(),
                 appearance,
             ));
+        }
 
         if model.stored_sessions_loading() && model.stored_sessions().is_empty() {
             column.add_child(status_card(
@@ -280,10 +450,10 @@ impl SettingsWidget for CompassPackagesWidget {
             })
             .finish();
         let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "Pi Packages", None).finish())
-            .with_child(body(
-                "Install extensions, skills, prompt templates, and themes with Pi. Compass never maintains a second package registry.",
+            .with_child(render_sub_header_with_description(
                 appearance,
+                "Pi Packages",
+                "Install extensions, skills, prompt templates, and themes with Pi. Compass never maintains a second package registry.",
             ))
             .with_child(feature_card(
                 Icon::PackageCheck,
@@ -341,7 +511,11 @@ impl SettingsWidget for CompassPackagesWidget {
                             1.,
                             Flex::column()
                                 .with_child(body(&package.name, appearance))
-                                .with_child(muted(&package.description, appearance))
+                                .with_child(
+                                    Container::new(muted(&package.description, appearance))
+                                        .with_margin_top(4.)
+                                        .finish(),
+                                )
                                 .with_child(
                                     Container::new(muted(
                                         format!(
@@ -361,14 +535,18 @@ impl SettingsWidget for CompassPackagesWidget {
                         .finish(),
                     )
                     .with_child(
-                        install_button
-                            .build()
-                            .on_click(move |ctx, _, _| {
-                                ctx.dispatch_typed_action(AISettingsPageAction::InstallPiPackage(
-                                    source.clone(),
-                                ));
-                            })
-                            .finish(),
+                        Container::new(
+                            install_button
+                                .build()
+                                .on_click(move |ctx, _, _| {
+                                    ctx.dispatch_typed_action(
+                                        AISettingsPageAction::InstallPiPackage(source.clone()),
+                                    );
+                                })
+                                .finish(),
+                        )
+                        .with_margin_left(18.)
+                        .finish(),
                     )
                     .finish(),
                 appearance,
@@ -643,10 +821,10 @@ impl SettingsWidget for CompassWebSearchWidget {
             })
             .finish();
         let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "Web Search", None).finish())
-            .with_child(body(
-                "Compass uses pi-search-hub for web_search and web_read. It supports automatic fallback and combined ranking across 19 backends.",
+            .with_child(render_sub_header_with_description(
                 appearance,
+                "Web Search",
+                "Compass uses pi-search-hub for web_search and web_read. It supports automatic fallback and combined ranking across 19 backends.",
             ))
             .with_child(
                 Container::new(
@@ -660,19 +838,27 @@ impl SettingsWidget for CompassWebSearchWidget {
                                         1.,
                                         Flex::column()
                                             .with_child(body("pi-search-hub", appearance))
-                                            .with_child(muted(
-                                                "One search interface with provider fallback handled by Pi.",
-                                                appearance,
-                                            ))
+                                            .with_child(
+                                                Container::new(muted(
+                                                    "One search interface with provider fallback handled by Pi.",
+                                                    appearance,
+                                                ))
+                                                .with_margin_top(4.)
+                                                .finish(),
+                                            )
                                             .finish(),
                                     )
                                     .finish(),
                                 )
-                                .with_child(status_pill(
-                                    if installed { "Installed" } else { "Not installed" },
-                                    installed,
-                                    appearance,
-                                ))
+                                .with_child(
+                                    Container::new(status_pill(
+                                        if installed { "Installed" } else { "Not installed" },
+                                        installed,
+                                        appearance,
+                                    ))
+                                    .with_margin_left(16.)
+                                    .finish(),
+                                )
                                 .finish(),
                         )
                         .with_child(
@@ -768,20 +954,28 @@ impl SettingsWidget for CompassWebSearchWidget {
                             1.,
                             Flex::column()
                                 .with_child(body(backend.name, appearance))
-                                .with_child(muted(backend.description, appearance))
+                                .with_child(
+                                    Container::new(muted(backend.description, appearance))
+                                        .with_margin_top(4.)
+                                        .finish(),
+                                )
                                 .finish(),
                         )
                         .finish(),
                     )
-                    .with_child(status_pill(
-                        if config.enabled {
-                            "Enabled"
-                        } else {
-                            "Disabled"
-                        },
-                        config.enabled,
-                        appearance,
-                    ))
+                    .with_child(
+                        Container::new(status_pill(
+                            if config.enabled {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            },
+                            config.enabled,
+                            appearance,
+                        ))
+                        .with_margin_left(16.)
+                        .finish(),
+                    )
                     .finish(),
             );
             if let Some(editor) = &row.credential {
@@ -795,10 +989,14 @@ impl SettingsWidget for CompassWebSearchWidget {
                 }
             }
             content.add_child(
-                Flex::row()
-                    .with_main_axis_alignment(MainAxisAlignment::End)
-                    .with_child(save)
-                    .finish(),
+                Container::new(
+                    Flex::row()
+                        .with_main_axis_alignment(MainAxisAlignment::End)
+                        .with_child(save)
+                        .finish(),
+                )
+                .with_margin_top(12.)
+                .finish(),
             );
             if let Some(message) = model.search_backend_message(backend.id) {
                 content.add_child(muted(message, appearance));
@@ -812,14 +1010,34 @@ impl SettingsWidget for CompassWebSearchWidget {
 pub(super) struct CompassMcpWidget {
     install_button: RefCell<MouseStateHandle>,
     details_button: RefCell<MouseStateHandle>,
+    server_name: ViewHandle<EditorView>,
+    command: ViewHandle<EditorView>,
+    args: ViewHandle<EditorView>,
+    url: ViewHandle<EditorView>,
+    save_button: MouseStateHandle,
+    delete_buttons: RefCell<HashMap<String, MouseStateHandle>>,
 }
 
 impl CompassMcpWidget {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(ctx: &mut ViewContext<AISettingsPageView>) -> Self {
         Self {
             install_button: RefCell::new(MouseStateHandle::default()),
             details_button: RefCell::new(MouseStateHandle::default()),
+            server_name: search_editor("Server name", false, ctx),
+            command: search_editor("Command, e.g. npx", false, ctx),
+            args: search_editor("Arguments, comma separated", false, ctx),
+            url: search_editor("HTTP URL (instead of a command)", false, ctx),
+            save_button: MouseStateHandle::default(),
+            delete_buttons: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn delete_button(&self, name: &str) -> MouseStateHandle {
+        self.delete_buttons
+            .borrow_mut()
+            .entry(name.to_owned())
+            .or_default()
+            .clone()
     }
 }
 
@@ -878,10 +1096,10 @@ impl SettingsWidget for CompassMcpWidget {
             })
             .finish();
         let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "MCP for Pi", None).finish())
-            .with_child(body(
-                "Pi does not include MCP by default. Install the recommended adapter or any Pi MCP package you prefer; Compass only indexes what Pi loads.",
+            .with_child(render_sub_header_with_description(
                 appearance,
+                "MCP for Pi",
+                "Pi does not include MCP by default. Install the recommended adapter or any Pi MCP package you prefer; Compass only indexes what Pi loads.",
             ))
             .with_child(status_card(
                 Icon::Dataflow,
@@ -914,6 +1132,127 @@ impl SettingsWidget for CompassMcpWidget {
             "You can install any compatible MCP package with Pi. Third-party CLI agent MCP settings remain separate.",
             appearance,
         ));
+        if installed {
+            let name = self.server_name.clone();
+            let command = self.command.clone();
+            let args = self.args.clone();
+            let url = self.url.clone();
+            let save = appearance
+                .ui_builder()
+                .button(ButtonVariant::Accent, self.save_button.clone())
+                .with_centered_text_label("Add MCP server".to_owned())
+                .build()
+                .on_click(move |ctx, app, _| {
+                    ctx.dispatch_typed_action(AISettingsPageAction::SavePiMcpServer {
+                        name: name.as_ref(app).buffer_text(app),
+                        command: command.as_ref(app).buffer_text(app),
+                        args: args
+                            .as_ref(app)
+                            .buffer_text(app)
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|argument| !argument.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                        url: url.as_ref(app).buffer_text(app),
+                    });
+                })
+                .finish();
+            column.add_child(section_title("Global MCP servers", appearance));
+            column.add_child(card(
+                Flex::column()
+                    .with_child(body("Add a server", appearance))
+                    .with_child(
+                        Container::new(muted(
+                            "Use a command for a stdio server, or an HTTP URL for a remote server. Atlas writes Pi's global mcp.json; project .mcp.json files remain workspace-owned.",
+                            appearance,
+                        ))
+                        .with_margin_top(4.)
+                        .with_margin_bottom(10.)
+                        .finish(),
+                    )
+                    .with_child(ChildView::new(&self.server_name).finish())
+                    .with_child(
+                        Container::new(ChildView::new(&self.command).finish())
+                            .with_margin_top(8.)
+                            .finish(),
+                    )
+                    .with_child(
+                        Container::new(ChildView::new(&self.args).finish())
+                            .with_margin_top(8.)
+                            .finish(),
+                    )
+                    .with_child(
+                        Container::new(ChildView::new(&self.url).finish())
+                            .with_margin_top(8.)
+                            .finish(),
+                    )
+                    .with_child(
+                        Container::new(
+                            Flex::row()
+                                .with_main_axis_alignment(MainAxisAlignment::End)
+                                .with_child(save)
+                                .finish(),
+                        )
+                        .with_margin_top(12.)
+                        .finish(),
+                    )
+                    .finish(),
+                appearance,
+            ));
+            if model.mcp_servers().is_empty() {
+                column.add_child(status_card(
+                    Icon::Dataflow,
+                    "No global servers configured",
+                    "Add one above, use /mcp setup in Pi, or place a project .mcp.json in a workspace.",
+                    false,
+                    appearance,
+                ));
+            }
+            for server in model.mcp_servers() {
+                let name = server.name.clone();
+                let remove = appearance
+                    .ui_builder()
+                    .button(ButtonVariant::Outlined, self.delete_button(&server.name))
+                    .with_centered_text_label("Remove".to_owned())
+                    .build()
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(AISettingsPageAction::DeletePiMcpServer(
+                            name.clone(),
+                        ));
+                    })
+                    .finish();
+                column.add_child(card(
+                    Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_child(icon_tile(Icon::Dataflow, appearance))
+                        .with_child(
+                            Expanded::new(
+                                1.,
+                                Flex::column()
+                                    .with_child(body(&server.name, appearance))
+                                    .with_child(
+                                        Container::new(muted(&server.summary, appearance))
+                                            .with_margin_top(4.)
+                                            .finish(),
+                                    )
+                                    .finish(),
+                            )
+                            .finish(),
+                        )
+                        .with_child(Container::new(remove).with_margin_left(16.).finish())
+                        .finish(),
+                    appearance,
+                ));
+            }
+            if let Some(message) = model.mcp_message() {
+                column.add_child(
+                    Container::new(muted(message, appearance))
+                        .with_margin_top(8.)
+                        .finish(),
+                );
+            }
+        }
         if let Some(message) = model.package_message() {
             column.add_child(section_title(message, appearance));
         }
@@ -943,10 +1282,10 @@ impl SettingsWidget for CompassSkillsWidget {
             .filter(|command| command.source.eq_ignore_ascii_case("skill"))
             .collect();
         let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "Pi Skills", None).finish())
-            .with_child(body(
-                "These skills come directly from Pi packages and project configuration.",
+            .with_child(render_sub_header_with_description(
                 appearance,
+                "Pi Skills",
+                "These skills come directly from Pi packages and project configuration.",
             ))
             .with_child(status_card(
                 Icon::BookOpen,
@@ -1000,13 +1339,17 @@ fn feature_card(
                 1.,
                 Flex::column()
                     .with_child(body(title, appearance))
-                    .with_child(muted(description, appearance))
+                    .with_child(
+                        Container::new(muted(description, appearance))
+                            .with_margin_top(4.)
+                            .finish(),
+                    )
                     .finish(),
             )
             .finish(),
         );
     if let Some(action) = action {
-        row.add_child(action);
+        row.add_child(Container::new(action).with_margin_left(18.).finish());
     }
     Container::new(row.finish())
         .with_background(appearance.theme().surface_1())
@@ -1015,6 +1358,22 @@ fn feature_card(
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
         .with_margin_top(14.)
         .finish()
+}
+
+fn session_tree_entry_count(data: &serde_json::Value) -> usize {
+    fn count_node(node: &serde_json::Value) -> usize {
+        1usize
+            + node
+                .get("children")
+                .and_then(serde_json::Value::as_array)
+                .map(|children| children.iter().map(count_node).sum::<usize>())
+                .unwrap_or_default()
+    }
+
+    data.get("tree")
+        .and_then(serde_json::Value::as_array)
+        .map(|roots| roots.iter().map(count_node).sum())
+        .unwrap_or_default()
 }
 
 fn status_card(
@@ -1033,7 +1392,11 @@ fn status_card(
                 1.,
                 Flex::column()
                     .with_child(body(title, appearance))
-                    .with_child(muted(description, appearance))
+                    .with_child(
+                        Container::new(muted(description, appearance))
+                            .with_margin_top(4.)
+                            .finish(),
+                    )
                     .finish(),
             )
             .finish(),
@@ -1052,10 +1415,10 @@ fn status_card(
 fn card(child: Box<dyn Element>, appearance: &Appearance) -> Box<dyn Element> {
     Container::new(child)
         .with_background(appearance.theme().surface_1())
-        .with_uniform_padding(12.)
+        .with_uniform_padding(14.)
         .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-        .with_margin_top(8.)
+        .with_margin_top(10.)
         .finish()
 }
 
@@ -1100,9 +1463,9 @@ fn status_pill(
 }
 
 fn section_title(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element> {
-    Container::new(body(message, appearance))
-        .with_margin_top(18.)
-        .with_margin_bottom(6.)
+    Container::new(render_sub_sub_header(appearance, message.into(), None))
+        .with_margin_top(20.)
+        .with_margin_bottom(8.)
         .finish()
 }
 
@@ -1113,6 +1476,7 @@ fn body(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element>
         appearance.ui_font_size(),
     )
     .soft_wrap(true)
+    .with_color(appearance.theme().active_ui_text_color().into())
     .finish()
 }
 
@@ -1123,7 +1487,7 @@ fn muted(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element
         appearance.ui_font_size(),
     )
     .soft_wrap(true)
-    .with_color(appearance.theme().disabled_ui_text_color().into())
+    .with_color(appearance.theme().nonactive_ui_text_color().into())
     .finish()
 }
 

@@ -1,6 +1,6 @@
+use pi_rpc::ThinkingLevel;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use pi_rpc::ThinkingLevel;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

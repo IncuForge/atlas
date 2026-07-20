@@ -1,10 +1,18 @@
 ## Justification
-Why do we need this cherry-pick? Does it align with our [guidelines](https://www.notion.so/warpdev/How-We-Work-Releases-8e7d7cb4f2ca44b880fa1d0ae4876473?pvs=4)?
+
+Why should this change be applied to an existing Atlas release branch instead of waiting for the next release?
+
+## Risk
+
+What could regress, and how can the change be reverted safely?
 
 ## Testing
-How did you test this change? What automated tests did you add? If you didn't add any new tests, what's your justification for not adding any?
+
+List the automated and manual checks completed for each affected platform.
 
 ## Validation
-- [ ] I've cut a new WarpDev to validate this change
-- [ ] If this change is Wednesday or later, there's a dedicated bug bash scheduled for either this change or the release
 
+- [ ] The target release branch and version are identified.
+- [ ] The change is limited to the required fix.
+- [ ] The relevant release build or package has been tested where practical.
+- [ ] User-facing release notes have been provided when needed.

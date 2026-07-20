@@ -22,6 +22,10 @@ fn compass_model_round_trips_with_profile() {
     let profile = AIExecutionProfile {
         compass_provider: Some("anthropic".to_owned()),
         compass_model: Some("claude-sonnet".to_owned()),
+        compass_mcp_allowlist: vec!["filesystem".to_owned()],
+        compass_mcp_denylist: vec!["production".to_owned()],
+        compass_skill_allowlist: vec!["/skills/review/SKILL.md".to_owned()],
+        compass_skill_denylist: vec!["/skills/release/SKILL.md".to_owned()],
         ..Default::default()
     };
 
@@ -30,6 +34,26 @@ fn compass_model_round_trips_with_profile() {
 
     assert_eq!(restored.compass_provider.as_deref(), Some("anthropic"));
     assert_eq!(restored.compass_model.as_deref(), Some("claude-sonnet"));
+    assert_eq!(restored.compass_mcp_allowlist, ["filesystem"]);
+    assert_eq!(restored.compass_mcp_denylist, ["production"]);
+    assert_eq!(
+        restored.compass_skill_allowlist,
+        ["/skills/review/SKILL.md"]
+    );
+    assert_eq!(
+        restored.compass_skill_denylist,
+        ["/skills/release/SKILL.md"]
+    );
+}
+
+#[test]
+fn legacy_profile_defaults_compass_resource_filters() {
+    let restored: AIExecutionProfile = serde_json::from_str("{}").unwrap();
+
+    assert!(restored.compass_mcp_allowlist.is_empty());
+    assert!(restored.compass_mcp_denylist.is_empty());
+    assert!(restored.compass_skill_allowlist.is_empty());
+    assert!(restored.compass_skill_denylist.is_empty());
 }
 
 /// Install the minimal singleton graph needed to construct an

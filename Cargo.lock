@@ -9826,6 +9826,7 @@ dependencies = [
  "futures-lite 1.13.0",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
@@ -14665,7 +14666,7 @@ dependencies = [
 
 [[package]]
 name = "warp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "addr",
  "aho-corasick",

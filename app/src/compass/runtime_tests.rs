@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::{
-    CompassRuntime, configure_search_backend, delete_session_file_within, module_url_for_path,
-    parse_stored_session,
+    configure_custom_provider, configure_mcp_server, configure_search_backend,
+    delete_session_file_within, module_url_for_path, parse_stored_session, CompassRuntime,
 };
 
 #[test]
@@ -63,6 +63,61 @@ fn search_backend_uses_the_provider_specific_credential_field() {
         search["backends"]["searxng"]["instanceUrl"],
         "http://localhost:8888"
     );
+}
+
+#[test]
+fn custom_provider_preserves_other_models_json_fields() {
+    let mut models = serde_json::json!({
+        "otherSetting": true,
+        "providers": { "existing": { "baseUrl": "https://existing.test" } }
+    });
+
+    configure_custom_provider(
+        &mut models,
+        "local-test",
+        "openai-completions",
+        "http://localhost:1234/v1",
+        &["model-a".to_owned(), "model-b".to_owned()],
+    )
+    .unwrap();
+
+    assert_eq!(models["otherSetting"], true);
+    assert_eq!(
+        models["providers"]["existing"]["baseUrl"],
+        "https://existing.test"
+    );
+    assert_eq!(
+        models["providers"]["local-test"]["models"][1]["id"],
+        "model-b"
+    );
+}
+
+#[test]
+fn mcp_server_supports_stdio_and_preserves_other_servers() {
+    let mut config = serde_json::json!({
+        "settings": { "directTools": false },
+        "mcpServers": { "existing": { "url": "https://mcp.example.test" } }
+    });
+
+    configure_mcp_server(
+        &mut config,
+        "filesystem",
+        "npx",
+        &[
+            "-y".to_owned(),
+            "@modelcontextprotocol/server-filesystem".to_owned(),
+        ],
+        "",
+    )
+    .unwrap();
+
+    assert_eq!(config["settings"]["directTools"], false);
+    assert_eq!(
+        config["mcpServers"]["existing"]["url"],
+        "https://mcp.example.test"
+    );
+    assert_eq!(config["mcpServers"]["filesystem"]["command"], "npx");
+    assert_eq!(config["mcpServers"]["filesystem"]["args"][0], "-y");
 }
 
 #[test]

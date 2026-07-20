@@ -65,9 +65,6 @@ pub enum FeatureFlag {
     /// Zap Agent Mode.
     AgentMode,
 
-    /// Enables the in-progress Compass backend powered by an external Pi RPC process.
-    CompassPiMigration,
-
     /// Whether the user is part of the Zap Alpha Program (AI Trusted Testers).
     /// This is enabled automatically for local and dev builds.
     /// Collect conversation and input autodetection data for agent mode.

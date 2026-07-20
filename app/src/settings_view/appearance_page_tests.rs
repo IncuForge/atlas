@@ -1,5 +1,5 @@
-use super::{FontType, fallback_font_dropdown_should_include_font};
-use crate::settings::{DEFAULT_MONOSPACE_FONT_NAME, MonospaceFallbackFontName};
+use super::{fallback_font_dropdown_should_include_font, FontType};
+use crate::settings::{MonospaceFallbackFontName, DEFAULT_MONOSPACE_FONT_NAME};
 use settings::Setting as _;
 
 #[test]

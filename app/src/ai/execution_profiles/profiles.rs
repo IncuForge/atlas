@@ -30,6 +30,20 @@ use super::{
     AIExecutionProfile, AIExecutionProfileObjectModel, ActionPermission, WriteToPtyPermission,
 };
 
+fn push_unique(values: &mut Vec<String>, value: String) -> bool {
+    if values.contains(&value) {
+        return false;
+    }
+    values.push(value);
+    true
+}
+
+fn remove_string(values: &mut Vec<String>, value: &str) -> bool {
+    let original_len = values.len();
+    values.retain(|candidate| candidate != value);
+    values.len() != original_len
+}
+
 /// ExecutionProfileId is the identifier that users of the AIExecutionProfilesModel use
 /// to refer back to a specific profile. These are unique across the lifespan of the app.
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -555,6 +569,110 @@ impl AIExecutionProfilesModel {
                 profile.compass_model = Some(model_id.clone());
                 true
             },
+            ctx,
+        );
+    }
+
+    pub fn add_to_compass_mcp_allowlist(
+        &mut self,
+        profile_id: ClientProfileId,
+        name: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| push_unique(&mut profile.compass_mcp_allowlist, name),
+            ctx,
+        );
+    }
+
+    pub fn remove_from_compass_mcp_allowlist(
+        &mut self,
+        profile_id: ClientProfileId,
+        name: &str,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| remove_string(&mut profile.compass_mcp_allowlist, name),
+            ctx,
+        );
+    }
+
+    pub fn add_to_compass_mcp_denylist(
+        &mut self,
+        profile_id: ClientProfileId,
+        name: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| push_unique(&mut profile.compass_mcp_denylist, name),
+            ctx,
+        );
+    }
+
+    pub fn remove_from_compass_mcp_denylist(
+        &mut self,
+        profile_id: ClientProfileId,
+        name: &str,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| remove_string(&mut profile.compass_mcp_denylist, name),
+            ctx,
+        );
+    }
+
+    pub fn add_to_compass_skill_allowlist(
+        &mut self,
+        profile_id: ClientProfileId,
+        path: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| push_unique(&mut profile.compass_skill_allowlist, path),
+            ctx,
+        );
+    }
+
+    pub fn remove_from_compass_skill_allowlist(
+        &mut self,
+        profile_id: ClientProfileId,
+        path: &str,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| remove_string(&mut profile.compass_skill_allowlist, path),
+            ctx,
+        );
+    }
+
+    pub fn add_to_compass_skill_denylist(
+        &mut self,
+        profile_id: ClientProfileId,
+        path: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| push_unique(&mut profile.compass_skill_denylist, path),
+            ctx,
+        );
+    }
+
+    pub fn remove_from_compass_skill_denylist(
+        &mut self,
+        profile_id: ClientProfileId,
+        path: &str,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| remove_string(&mut profile.compass_skill_denylist, path),
             ctx,
         );
     }

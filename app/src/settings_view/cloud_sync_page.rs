@@ -6,7 +6,6 @@
 use pathfinder_geometry::vector::vec2f;
 use settings::Setting;
 use warpui::{
-    AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
     elements::{
         ChildAnchor, Container, CrossAxisAlignment, Dismiss, Element, Flex, MainAxisSize,
         MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds,
@@ -17,13 +16,14 @@ use warpui::{
         components::{Coords, UiComponent, UiComponentStyles},
         switch::SwitchStateHandle,
     },
+    AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
-use super::SettingsSection;
 use super::settings_page::{
-    AdditionalInfo, LocalOnlyIconState, MatchData, PageType, SettingsPageEvent, SettingsPageMeta,
-    SettingsWidget, ToggleState, render_body_item,
+    render_body_item, AdditionalInfo, LocalOnlyIconState, MatchData, PageType, SettingsPageEvent,
+    SettingsPageMeta, SettingsWidget, ToggleState,
 };
+use super::SettingsSection;
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
 use crate::settings::CloudSyncSettings;
@@ -32,7 +32,7 @@ use crate::settings::{CloudSyncTokenStore, GITEE_TOKEN_KEY, GITHUB_TOKEN_KEY};
 use crate::ssh_manager::{SshTreeChangedEvent, SshTreeChangedNotifier};
 use crate::view_components::dropdown::{Dropdown, DropdownItem};
 
-use warp_ssh_manager::{DbVersionStore, SshSyncProvider, SyncMetaRepository, with_conn};
+use warp_ssh_manager::{with_conn, DbVersionStore, SshSyncProvider, SyncMetaRepository};
 use zap_sync::{GistClient, SyncEngine, SyncPlatform, SyncResult};
 
 const INPUT_AREA_MAX_WIDTH: f32 = 420.0;
@@ -396,7 +396,7 @@ impl CloudSyncPageView {
     /// 必须从本 View 的 render 路径调用,以保证点击事件可路由回 handle_action
     /// (overlay 由 SettingsView 渲染会丢失 view chain)。
     fn build_modal_element(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
-        use crate::ui_components::dialog::{Dialog, dialog_styles};
+        use crate::ui_components::dialog::{dialog_styles, Dialog};
         if self.conflict_visible {
             let description_text = if self.conflict_local_version == self.conflict_remote_version {
                 crate::t!("settings-cloud-sync-conflict-description-equal")

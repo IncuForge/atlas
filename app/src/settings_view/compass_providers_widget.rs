@@ -15,7 +15,7 @@ use crate::ui_components::icons::Icon;
 use crate::workspace::WorkspaceAction;
 
 use super::ai_page::{AISettingsPageAction, AISettingsPageView};
-use super::settings_page::{SettingsWidget, build_sub_header};
+use super::settings_page::{render_sub_header_with_description, SettingsWidget};
 
 std::thread_local! {
     static EXPANDED_PROVIDERS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -47,6 +47,12 @@ pub(super) struct CompassProvidersWidget {
     rows: HashMap<String, ProviderRow>,
     retry: MouseStateHandle,
     copy_diagnostics: MouseStateHandle,
+    custom_provider: ViewHandle<EditorView>,
+    custom_api: ViewHandle<EditorView>,
+    custom_base_url: ViewHandle<EditorView>,
+    custom_api_key: ViewHandle<EditorView>,
+    custom_models: ViewHandle<EditorView>,
+    custom_save: MouseStateHandle,
 }
 
 impl CompassProvidersWidget {
@@ -105,6 +111,17 @@ impl CompassProvidersWidget {
             rows,
             retry: MouseStateHandle::default(),
             copy_diagnostics: MouseStateHandle::default(),
+            custom_provider: editor("", "my-provider", false, ctx),
+            custom_api: editor("openai-completions", "openai-completions", false, ctx),
+            custom_base_url: editor("", "https://api.example.com/v1", false, ctx),
+            custom_api_key: editor(
+                "",
+                "API key (optional if Pi login provides auth)",
+                true,
+                ctx,
+            ),
+            custom_models: editor("", "model-id, another-model-id", false, ctx),
+            custom_save: MouseStateHandle::default(),
         }
     }
 }
@@ -126,13 +143,14 @@ impl SettingsWidget for CompassProvidersWidget {
         let selected_model = model
             .selected_model()
             .map(|selected| (selected.provider.clone(), selected.id.clone()));
-        let mut column = Flex::column()
-            .with_child(build_sub_header(appearance, "Pi Providers", None).finish())
-            .with_child(body(
-                "Providers and model catalogs come from the installed Pi agent. Atlas writes endpoint overrides and credentials to Pi's own configuration files.",
-                appearance,
-            ));
+        let mut column = Flex::column();
+        column.add_child(render_sub_header_with_description(
+            appearance,
+            "Pi Providers",
+            "Providers and model catalogs come from the installed Pi agent. Atlas writes endpoint overrides and credentials to Pi's own configuration files.",
+        ));
         column.add_child(render_runtime_status(model, appearance));
+        column.add_child(self.render_custom_provider(appearance));
 
         match model.catalog_status() {
             CompassCatalogStatus::NotLoaded | CompassCatalogStatus::Loading => {
@@ -158,9 +176,7 @@ impl SettingsWidget for CompassProvidersWidget {
                         .with_margin_bottom(12.)
                         .with_uniform_padding(10.)
                         .with_background(appearance.theme().surface_1())
-                        .with_border(
-                            Border::all(1.).with_border_fill(appearance.theme().outline()),
-                        )
+                        .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
                         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
                         .finish(),
                     );
@@ -243,6 +259,77 @@ impl SettingsWidget for CompassProvidersWidget {
     }
 }
 
+impl CompassProvidersWidget {
+    fn render_custom_provider(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let provider = self.custom_provider.clone();
+        let api = self.custom_api.clone();
+        let base_url = self.custom_base_url.clone();
+        let api_key = self.custom_api_key.clone();
+        let models = self.custom_models.clone();
+        let save = appearance
+            .ui_builder()
+            .button(ButtonVariant::Accent, self.custom_save.clone())
+            .with_centered_text_label("Add custom provider".to_owned())
+            .build()
+            .on_click(move |ctx, app, _| {
+                ctx.dispatch_typed_action(AISettingsPageAction::SavePiCustomProvider {
+                    provider: provider.as_ref(app).buffer_text(app),
+                    api: api.as_ref(app).buffer_text(app),
+                    base_url: base_url.as_ref(app).buffer_text(app),
+                    api_key: api_key.as_ref(app).buffer_text(app),
+                    model_ids: models
+                        .as_ref(app)
+                        .buffer_text(app)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                });
+            })
+            .finish();
+        Container::new(
+            Flex::column()
+                .with_child(body("Custom provider", appearance))
+                .with_child(muted(
+                    "Adds a provider directly to Pi's models.json. Atlas preserves other providers and Pi remains the model registry.",
+                    appearance,
+                ))
+                .with_child(label("Provider ID", appearance))
+                .with_child(ChildView::new(&self.custom_provider).finish())
+                .with_child(label("Pi API type", appearance))
+                .with_child(ChildView::new(&self.custom_api).finish())
+                .with_child(muted(
+                    "Supported: openai-completions, openai-responses, anthropic-messages, google-generative-ai",
+                    appearance,
+                ))
+                .with_child(label("Base URL", appearance))
+                .with_child(ChildView::new(&self.custom_base_url).finish())
+                .with_child(label("API key", appearance))
+                .with_child(ChildView::new(&self.custom_api_key).finish())
+                .with_child(label("Model IDs, comma separated", appearance))
+                .with_child(ChildView::new(&self.custom_models).finish())
+                .with_child(
+                    Container::new(
+                        Flex::row()
+                            .with_main_axis_alignment(MainAxisAlignment::End)
+                            .with_child(save)
+                            .finish(),
+                    )
+                    .with_margin_top(12.)
+                    .finish(),
+                )
+                .finish(),
+        )
+        .with_background(appearance.theme().surface_1())
+        .with_uniform_padding(14.)
+        .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+        .with_margin_bottom(14.)
+        .finish()
+    }
+}
+
 fn render_runtime_status(
     model: &CompassSessionsModel,
     appearance: &Appearance,
@@ -253,7 +340,10 @@ fn render_runtime_status(
             format!("Using {}", probe.binary.display()),
         ),
         Some(CompassRuntimeStatus::NewerUntested(probe)) => (
-            format!("Pi {} is newer than Atlas has tested", probe.version.display),
+            format!(
+                "Pi {} is newer than Atlas has tested",
+                probe.version.display
+            ),
             format!("Using {}", probe.binary.display()),
         ),
         Some(CompassRuntimeStatus::UpgradeRequired(probe)) => (
@@ -343,13 +433,25 @@ fn render_catalog_failure(
 fn runtime_diagnostic(status: Option<&CompassRuntimeStatus>) -> String {
     match status {
         Some(CompassRuntimeStatus::Ready(probe)) => {
-            format!("ready: {} ({})", probe.version.display, probe.binary.display())
+            format!(
+                "ready: {} ({})",
+                probe.version.display,
+                probe.binary.display()
+            )
         }
         Some(CompassRuntimeStatus::NewerUntested(probe)) => {
-            format!("newer, untested: {} ({})", probe.version.display, probe.binary.display())
+            format!(
+                "newer, untested: {} ({})",
+                probe.version.display,
+                probe.binary.display()
+            )
         }
         Some(CompassRuntimeStatus::UpgradeRequired(probe)) => {
-            format!("update required: {} ({})", probe.version.display, probe.binary.display())
+            format!(
+                "update required: {} ({})",
+                probe.version.display,
+                probe.binary.display()
+            )
         }
         Some(CompassRuntimeStatus::Unavailable(error)) => format!("unavailable: {error}"),
         None => "not checked".to_owned(),
@@ -747,6 +849,7 @@ fn body(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element>
         appearance.ui_font_size(),
     )
     .soft_wrap(true)
+    .with_color(appearance.theme().active_ui_text_color().into())
     .finish()
 }
 
@@ -757,7 +860,7 @@ fn muted(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element
         appearance.ui_font_size(),
     )
     .soft_wrap(true)
-    .with_color(appearance.theme().disabled_ui_text_color().into())
+    .with_color(appearance.theme().nonactive_ui_text_color().into())
     .finish()
 }
 

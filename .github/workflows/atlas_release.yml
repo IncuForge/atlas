@@ -101,13 +101,6 @@ jobs:
         run: rustup target add ${{ matrix.arch }}-apple-darwin
         shell: bash
 
-      - name: Check ${{ matrix.arch }} release compile
-        run: |
-          script/bundle --check-only --channel "$CHANNEL" --arch ${{ matrix.arch }} --dmg-name-suffix "${{ matrix.dmg_name_suffix }}" --selfsign
-        shell: bash
-        env:
-          GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
-
       - name: Setup Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
         with:
@@ -133,30 +126,6 @@ jobs:
         with:
           name: atlas-macos-${{ matrix.dmg_name_suffix }}
           path: ${{ steps.bundle_app.outputs.dmg_path }}
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Build CLI
-        id: bundle_cli
-        run: |
-          script/bundle --channel "$CHANNEL" --arch ${{ matrix.arch }} --artifact cli --nosign
-        shell: bash
-        env:
-          GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
-
-      - name: Package CLI tarball
-        run: |
-          cp "${{ steps.bundle_cli.outputs.binary_path }}" atlas
-          tar czf atlas-macos-${{ matrix.arch }}.tar.gz \
-            atlas \
-            -C "$(dirname "${{ steps.bundle_cli.outputs.bundled_resources_dir }}")" resources
-        shell: bash
-
-      - name: Upload CLI artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: atlas-cli-macos-${{ matrix.arch }}
-          path: atlas-macos-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -232,12 +201,6 @@ jobs:
         run: rustup target add x86_64-unknown-linux-gnu
         shell: bash
 
-      - name: Check Linux release compile
-        run: script/bundle --check-only --channel "$CHANNEL" --arch x86_64 --packages appimage,deb
-        shell: bash
-        env:
-          GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
-
       - name: Install linuxdeploy
         run: |
           ./script/linux/install_linuxdeploy
@@ -252,101 +215,11 @@ jobs:
           GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
           APPIMAGE_EXTRACT_AND_RUN: 1
 
-      - name: Build RPM package (reuse release-lto binary)
-        continue-on-error: true
-        run: script/bundle --skip-build --channel "$CHANNEL" --arch x86_64 --packages rpm
-        shell: bash
-        env:
-          GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
-
-      - name: Build Arch package (reuse release-lto binary)
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          HOST_UID=$(id -u)
-          HOST_GID=$(id -g)
-          docker run --rm \
-            -v "$PWD:/work" \
-            -v "$HOME/.cargo:/cargo-home" \
-            -w /work \
-            -e GIT_RELEASE_TAG="${{ needs.prepare_metadata.outputs.release_tag }}" \
-            -e SKIP_SETTINGS_SCHEMA=1 \
-            -e HOST_UID="$HOST_UID" \
-            -e HOST_GID="$HOST_GID" \
-            archlinux:latest bash -euxc '
-              pacman -Sy --noconfirm --needed \
-                base-devel git sudo rust cargo-about \
-                curl default-cursors fontconfig libegl libx11 libxcb \
-                libxcursor libxi libxkbcommon-x11 xdg-utils zlib &&
-              groupadd -g "$HOST_GID" builder 2>/dev/null || true
-              useradd -u "$HOST_UID" -g "$HOST_GID" -m builder
-              sudo -u builder -E env \
-                HOME=/home/builder \
-                CARGO_HOME=/cargo-home \
-                PATH=/cargo-home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
-                bash -c "
-                  git config --global --add safe.directory /work
-                  cd /work
-                  MAKEPKG_EXTRA_ARGS='\''--noconfirm --assume-installed opengl-driver'\'' \
-                    script/bundle --skip-build --channel oss --arch x86_64 --packages arch
-                "
-            '
-        shell: bash
-
       - name: Upload package artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: atlas-linux-x86_64
           path: ${{ steps.bundle_app.outputs.packages_dir }}
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Reclaim disk before musl CLI build
-        shell: bash
-        run: |
-          rm -rf target/release-lto
-          df -h /
-
-      - name: Install zig + cargo-zigbuild for static musl CLI build
-        run: |
-          set -euo pipefail
-          rustup target add x86_64-unknown-linux-musl
-          ZIG_VERSION="0.13.0"
-          ZIG_DIR="$HOME/.local/zig-${ZIG_VERSION}"
-          if [ ! -x "${ZIG_DIR}/zig" ]; then
-            mkdir -p "${ZIG_DIR}"
-            curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
-              | tar -xJ -C "${ZIG_DIR}" --strip-components=1
-          fi
-          echo "${ZIG_DIR}" >> "$GITHUB_PATH"
-          cargo install --locked cargo-zigbuild --version ^0.19
-        shell: bash
-
-      - name: Build CLI (static musl via zigbuild)
-        id: bundle_cli
-        run: |
-          script/bundle --channel "$CHANNEL" --arch x86_64 --artifact cli --packages none \
-            --target x86_64-unknown-linux-musl
-        shell: bash
-        env:
-          GIT_RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
-          APPIMAGE_EXTRACT_AND_RUN: 1
-          USE_ZIGBUILD: "true"
-          PKG_CONFIG_ALLOW_CROSS: 1
-
-      - name: Package CLI tarball
-        run: |
-          cp "${{ steps.bundle_cli.outputs.executable_path }}" atlas
-          tar czf atlas-linux-x86_64.tar.gz \
-            atlas \
-            -C "$(dirname "${{ steps.bundle_cli.outputs.bundled_resources_dir }}")" resources
-        shell: bash
-
-      - name: Upload CLI artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: atlas-cli-linux-x86_64
-          path: atlas-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -374,6 +247,12 @@ jobs:
 
       - name: List downloaded files
         run: ls -lh dist
+        shell: bash
+
+      - name: Generate SHA-256 manifest
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
         shell: bash
 
       - name: Create GitHub release with all assets

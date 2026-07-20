@@ -81,7 +81,7 @@ impl IntentionSlide {
 
         let title = appearance
             .ui_builder()
-            .paragraph(localized("onboarding-intention-title", "Welcome to Zap"))
+            .paragraph(localized("onboarding-intention-title", "Welcome to Atlas"))
             .with_style(UiComponentStyles {
                 font_size: Some(36.),
                 font_weight: Some(Weight::Medium),
@@ -202,7 +202,7 @@ impl IntentionSlide {
                 .ui_builder()
                 .paragraph(localized(
                     "onboarding-intention-agent-title",
-                    "Build faster with AI agents",
+                    "Use Compass with Pi",
                 ))
                 .with_style(UiComponentStyles {
                     font_size: Some(16.),
@@ -216,10 +216,7 @@ impl IntentionSlide {
             let mut icon_row = Flex::row()
                 .with_main_axis_size(MainAxisSize::Min)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center);
-            for (i, icon) in [Icon::Oz, Icon::ClaudeLogo, Icon::OpenAILogo]
-                .iter()
-                .enumerate()
-            {
+            for (i, icon) in [Icon::WarpLogoLight, Icon::PiLogo].iter().enumerate() {
                 let el = ConstrainedBox::new(icon.to_warpui_icon(icon_fill).finish())
                     .with_width(16.)
                     .with_height(16.)
@@ -243,7 +240,7 @@ impl IntentionSlide {
         let description = FormattedTextElement::from_str(
             localized(
                 "onboarding-intention-agent-description",
-                "An agent-first experience with best in class terminal support. Get terminal and agent driven development AI features like:",
+                "Use Atlas as a graphical workspace for your external Pi installation, while keeping the full terminal available.",
             ),
             appearance.ui_font_family(),
             14.,
@@ -256,24 +253,30 @@ impl IntentionSlide {
 
         let checklist = {
             let items = [
-                localized("onboarding-ai-feature-warp-agents", "Zap agents"),
+                localized(
+                    "onboarding-ai-feature-warp-agents",
+                    "Pi-powered conversations",
+                ),
                 localized(
                     "onboarding-ai-feature-oz-cloud-agents-platform",
-                    "Oz local agents platform",
+                    "Providers and models managed by Pi",
                 ),
                 localized(
                     "onboarding-ai-feature-next-command-predictions",
-                    "Next command predictions",
+                    "Pi extensions, skills, prompts, and themes",
                 ),
                 localized(
                     "onboarding-ai-feature-prompt-suggestions",
-                    "Prompt suggestions",
+                    "Pi session discovery and restore",
                 ),
                 localized(
                     "onboarding-ai-feature-remote-control-agents",
-                    "Remote control with Claude Code, Codex, and other agents",
+                    "Rich terminal input and rendered output",
                 ),
-                localized("onboarding-ai-feature-agents-over-ssh", "Agents over SSH"),
+                localized(
+                    "onboarding-ai-feature-agents-over-ssh",
+                    "Optional third-party CLI agent toolbar",
+                ),
             ];
             // When the agent card is selected, use the theme's green to match the
             // "Blended ANSI/green_fg" token in the design.
@@ -453,16 +456,7 @@ impl IntentionSlide {
             },
         );
 
-        let is_terminal = selected_index == 1;
-        let (step_index, step_count) = if new_settings_modes {
-            if is_terminal {
-                (0, 4)
-            } else {
-                (0, 5)
-            }
-        } else {
-            (1, 4)
-        };
+        let (step_index, step_count) = if new_settings_modes { (0, 4) } else { (1, 3) };
         bottom_nav::onboarding_bottom_nav(
             appearance,
             step_index,

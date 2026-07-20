@@ -45,7 +45,7 @@ use crate::settings::{AISettings, AgentProvider, AgentProviderApiType, AgentProv
 use strum::IntoEnumIterator;
 
 use super::ai_page::{AISettingsPageAction, AISettingsPageView, ModelCapabilityKind};
-use super::settings_page::{HEADER_PADDING, SettingsWidget, build_sub_header};
+use super::settings_page::{build_sub_header, SettingsWidget, HEADER_PADDING};
 
 const CARD_BUTTON_PADDING: f32 = 6.0;
 const FIELD_LABEL_MARGIN_TOP: f32 = 6.0;

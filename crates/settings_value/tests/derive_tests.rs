@@ -55,6 +55,24 @@ enum Mode {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, SettingsValue)]
+enum RenamedMode {
+    #[serde(alias = "LegacyMode")]
+    CurrentMode,
+}
+
+#[test]
+fn enum_alias_accepts_legacy_file_value() {
+    assert_eq!(
+        RenamedMode::from_file_value(&json!("legacy_mode")),
+        Some(RenamedMode::CurrentMode)
+    );
+    assert_eq!(
+        RenamedMode::CurrentMode.to_file_value(),
+        json!("current_mode")
+    );
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, SettingsValue)]
 #[serde(default)]
 struct StructWithNonDefaultField {
     mode: Mode,

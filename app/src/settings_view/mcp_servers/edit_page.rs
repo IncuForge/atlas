@@ -16,7 +16,6 @@ use warp_editor::{
     content::buffer::InitialBufferState, render::element::VerticalExpansionBehavior,
 };
 use warpui::{
-    AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
     elements::{
         Border, ChildAnchor, ChildView, Container, CornerRadius, CrossAxisAlignment, Flex,
         MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
@@ -24,38 +23,38 @@ use warpui::{
     },
     platform::Cursor,
     ui_components::components::UiComponent,
+    AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
 use crate::{
-    GlobalResourceHandlesProvider,
     ai::{
         blocklist::secret_redaction::find_secrets_in_text,
         mcp::{
+            parsing::{prettify_json, resolve_json, ParsedTemplatableMCPServerResult},
+            templatable::TemplatableMCPServerObject,
             MCPServer, TemplatableMCPServer, TemplatableMCPServerInstallation,
             TemplatableMCPServerManager, TransportType,
-            parsing::{ParsedTemplatableMCPServerResult, prettify_json, resolve_json},
-            templatable::TemplatableMCPServerObject,
         },
     },
     banner::{Banner, BannerTextContent},
-    cloud_object::{Space, StoredObject, update_manager::InitiatedBy},
+    cloud_object::{update_manager::InitiatedBy, Space, StoredObject},
     code::editor::view::{CodeEditorRenderOptions, CodeEditorView},
     persistence::ModelEvent,
     server::telemetry::{MCPTemplateCreationSource, TelemetryEvent},
     settings_view::mcp_servers::{
-        ServerCardItemId,
         destructive_mcp_confirmation_dialog::{
             DestructiveMCPConfirmationDialog, DestructiveMCPConfirmationDialogEvent,
             DestructiveMCPConfirmationDialogVariant,
         },
-        style,
+        style, ServerCardItemId,
     },
     ui_components::{buttons::icon_button, icons::Icon},
     view_components::{
-        DismissibleToast,
         action_button::{ActionButton, DangerSecondaryTheme, PrimaryTheme},
+        DismissibleToast,
     },
     workspace::ToastStack,
+    GlobalResourceHandlesProvider,
 };
 
 const DEFAULT_JSON_TEXT: &str = r#"{

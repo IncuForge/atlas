@@ -27,7 +27,7 @@ use crate::{
     ai::{
         blocklist::{
             prompt::PromptIconButtonTheme, BlocklistAIController, BlocklistAIControllerEvent,
-            BlocklistAIInputEvent, BlocklistAIInputModel,
+            BlocklistAIHistoryModel, BlocklistAIInputEvent, BlocklistAIInputModel,
         },
         execution_profiles::{
             model_menu_items::{available_model_menu_items, has_reasoning_variants, is_auto},
@@ -212,6 +212,10 @@ pub enum ProfileModelSelectorAction {
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     SelectCompassThinkingLevel(ThinkingLevel),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SelectCompassModelSet(Option<String>),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    ManageModelSets,
     ManageProfiles,
     ToggleProfileMenu,
     ToggleModelMenu,
@@ -527,7 +531,10 @@ impl ProfileModelSelector {
 
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
         ctx.subscribe_to_model(&CompassSessionsModel::handle(ctx), |me, _, event, ctx| {
-            if matches!(event, CompassSessionsEvent::CatalogUpdated) {
+            if matches!(
+                event,
+                CompassSessionsEvent::CatalogUpdated | CompassSessionsEvent::ModelSetsUpdated
+            ) {
                 me.refresh_state(ctx);
             }
         });
@@ -655,6 +662,10 @@ impl ProfileModelSelector {
             self.is_thinking_menu_open = false;
         }
         if is_open {
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                model.ensure_catalog(ctx);
+            });
             LLMPreferences::handle(ctx).update(ctx, |preferences, _| {
                 preferences.hide_llm_popup(self.terminal_view_id)
             });
@@ -673,18 +684,16 @@ impl ProfileModelSelector {
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_profile_menu_open
-            || self.is_model_menu_open
-            || {
-                #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-                {
-                    self.is_thinking_menu_open
-                }
-                #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
-                {
-                    false
-                }
+        self.is_profile_menu_open || self.is_model_menu_open || {
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            {
+                self.is_thinking_menu_open
             }
+            #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
+            {
+                false
+            }
+        }
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
@@ -726,12 +735,13 @@ impl ProfileModelSelector {
         }
 
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        let compass_model_name = FeatureFlag::CompassPiMigration.is_enabled().then(|| {
-            CompassSessionsModel::as_ref(ctx)
-                .selected_model()
-                .map(|model| format!("{} · {}", model.name, model.provider))
-                .unwrap_or_else(|| "Select a Pi model".to_owned())
-        });
+        let compass_model_name = cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
+            .then(|| {
+                CompassSessionsModel::as_ref(ctx)
+                    .selected_model()
+                    .map(|model| format!("{} · {}", model.name, model.provider))
+                    .unwrap_or_else(|| "Select a Pi model".to_owned())
+            });
 
         let model_name = {
             let llm_preferences = LLMPreferences::as_ref(ctx);
@@ -759,6 +769,16 @@ impl ProfileModelSelector {
         self.model_button.update(ctx, |button, ctx| {
             button.set_label(model_name, ctx);
         });
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        {
+            let scope = CompassSessionsModel::as_ref(ctx)
+                .active_model_set()
+                .map(|set| set.name.clone())
+                .unwrap_or_else(|| "Pi default scope".to_owned());
+            self.model_button.update(ctx, |button, ctx| {
+                button.set_tooltip(Some(format!("Choose Pi model · Model Set: {scope}")), ctx);
+            });
+        }
         ctx.notify();
     }
 
@@ -804,14 +824,17 @@ impl ProfileModelSelector {
         });
         self.thinking_button.update(ctx, |button, ctx| {
             button.set_label(
-                selected.map_or_else(|| "Thinking".to_owned(), |level| {
-                    let label = if is_lm_studio && level == ThinkingLevel::High {
-                        "On"
-                    } else {
-                        level.display_name()
-                    };
-                    format!("Thinking: {label}")
-                }),
+                selected.map_or_else(
+                    || "Thinking".to_owned(),
+                    |level| {
+                        let label = if is_lm_studio && level == ThinkingLevel::High {
+                            "On"
+                        } else {
+                            level.display_name()
+                        };
+                        format!("Thinking: {label}")
+                    },
+                ),
                 ctx,
             );
         });
@@ -819,7 +842,7 @@ impl ProfileModelSelector {
 
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     fn should_render_thinking_selector(&self, app: &AppContext) -> bool {
-        FeatureFlag::CompassPiMigration.is_enabled()
+        cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && CompassSessionsModel::as_ref(app)
                 .selected_model()
                 .is_some_and(|model| model.supported_thinking_levels().len() > 1)
@@ -941,21 +964,62 @@ impl ProfileModelSelector {
 
     fn refresh_model_menu(&mut self, ctx: &mut ViewContext<Self>) {
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        if FeatureFlag::CompassPiMigration.is_enabled() {
+        if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
             let compass = CompassSessionsModel::as_ref(ctx);
             let selected = compass
                 .selected_model()
                 .map(|model| (model.provider.clone(), model.id.clone()));
+            let scoped_models = compass.active_model_set().map(|set| {
+                set.models
+                    .iter()
+                    .map(|model| (model.provider.clone(), model.model_id.clone()))
+                    .collect::<std::collections::HashSet<_>>()
+            });
             let mut providers = std::collections::BTreeMap::<String, Vec<_>>::new();
             for model in compass.catalog() {
-                if compass.is_model_available(&model.provider, &model.id) {
+                let in_scope = scoped_models.as_ref().map_or(true, |scope| {
+                    scope.contains(&(model.provider.clone(), model.id.clone()))
+                });
+                if in_scope && compass.is_model_available(&model.provider, &model.id) {
                     providers
                         .entry(model.provider.clone())
                         .or_default()
                         .push((model.name.clone(), model.id.clone()));
                 }
             }
-            let mut items = Vec::new();
+            let mut items = vec![MenuItem::Header {
+                fields: MenuItemFields::new("Model Sets"),
+                clickable: false,
+                right_side_fields: None,
+            }];
+            let default_scope = ProfileModelSelectorAction::SelectCompassModelSet(None);
+            let default_fields =
+                MenuItemFields::new("Pi default scope").with_on_select_action(default_scope);
+            items.push(MenuItem::Item(if compass.active_model_set_id().is_none() {
+                default_fields.with_icon(Icon::Check)
+            } else {
+                default_fields.with_indent()
+            }));
+            for set in compass.model_sets() {
+                let fields =
+                    MenuItemFields::new(format!("{} · {} models", set.name, set.models.len()))
+                        .with_on_select_action(ProfileModelSelectorAction::SelectCompassModelSet(
+                            Some(set.id.clone()),
+                        ));
+                items.push(MenuItem::Item(
+                    if compass.active_model_set_id() == Some(set.id.as_str()) {
+                        fields.with_icon(Icon::Check)
+                    } else {
+                        fields.with_indent()
+                    },
+                ));
+            }
+            items.push(MenuItem::Item(
+                MenuItemFields::new("Manage Model Sets")
+                    .with_icon(Icon::Gear)
+                    .with_on_select_action(ProfileModelSelectorAction::ManageModelSets),
+            ));
+            items.push(MenuItem::Separator);
             for (provider, mut models) in providers {
                 models.sort();
                 items.push(MenuItem::Header {
@@ -1469,24 +1533,20 @@ impl ProfileModelSelector {
             "profile_model_selector_thinking_button"
         };
         match self.menu_positioning_provider.menu_position(app) {
-            MenuPositioning::BelowInputBox => {
-                OffsetPositioning::offset_from_save_position_element(
-                    position_id,
-                    vec2f(0., 4.),
-                    PositionedElementOffsetBounds::WindowByPosition,
-                    PositionedElementAnchor::BottomLeft,
-                    ChildAnchor::TopLeft,
-                )
-            }
-            MenuPositioning::AboveInputBox => {
-                OffsetPositioning::offset_from_save_position_element(
-                    position_id,
-                    vec2f(0., -4.),
-                    PositionedElementOffsetBounds::WindowByPosition,
-                    PositionedElementAnchor::TopLeft,
-                    ChildAnchor::BottomLeft,
-                )
-            }
+            MenuPositioning::BelowInputBox => OffsetPositioning::offset_from_save_position_element(
+                position_id,
+                vec2f(0., 4.),
+                PositionedElementOffsetBounds::WindowByPosition,
+                PositionedElementAnchor::BottomLeft,
+                ChildAnchor::TopLeft,
+            ),
+            MenuPositioning::AboveInputBox => OffsetPositioning::offset_from_save_position_element(
+                position_id,
+                vec2f(0., -4.),
+                PositionedElementOffsetBounds::WindowByPosition,
+                PositionedElementAnchor::TopLeft,
+                ChildAnchor::BottomLeft,
+            ),
         }
     }
 
@@ -1628,6 +1688,7 @@ impl ProfileModelSelector {
     fn render_model_section(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let llm_preferences = LLMPreferences::as_ref(app);
 
         // Allow editing if composing an ambient agent query, or if the user has edit access
@@ -1647,6 +1708,7 @@ impl ProfileModelSelector {
                 .is_agent_in_control_or_tagged_in();
         drop(terminal_model);
 
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let model_display_name = if is_lrc {
             llm_preferences
                 .get_active_cli_agent_model(app, Some(self.terminal_view_id))
@@ -1657,13 +1719,35 @@ impl ProfileModelSelector {
                 .menu_display_name()
         };
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        let model_display_name = if FeatureFlag::CompassPiMigration.is_enabled() {
-            CompassSessionsModel::as_ref(app)
-                .selected_model()
-                .map(|model| format!("{} · {}", model.name, model.provider))
-                .unwrap_or_else(|| "Select a Pi model".to_owned())
-        } else {
-            model_display_name
+        let (model_display_name, pi_state_tooltip) = {
+            let active_conversation =
+                BlocklistAIHistoryModel::as_ref(app).active_conversation_id(self.terminal_view_id);
+            let confirmed = active_conversation.and_then(|conversation_id| {
+                CompassSessionsModel::as_ref(app)
+                    .session_state(conversation_id)
+                    .and_then(|session| session.rpc_state.as_ref())
+                    .and_then(|state| {
+                        state.model.as_ref().map(|model| {
+                            (
+                                format!("{} · {}", model.name, model.provider),
+                                format!(
+                                    "Active Pi session: {}/{} · thinking {}",
+                                    model.provider, model.id, state.thinking_level
+                                ),
+                            )
+                        })
+                    })
+            });
+            confirmed.unwrap_or_else(|| {
+                (
+                    CompassSessionsModel::as_ref(app)
+                        .selected_model()
+                        .map(|model| format!("{} · {}", model.name, model.provider))
+                        .unwrap_or_else(|| "Select a Pi model".to_owned()),
+                    "Choose a Pi model. The active session state will be shown after Pi confirms it."
+                        .to_owned(),
+                )
+            })
         };
 
         let text_color = if self.is_blurred {
@@ -1713,7 +1797,7 @@ impl ProfileModelSelector {
         // (when enabled, clicking opens the inline model selector instead of a dropdown).
         if has_edit_access
             && (!FeatureFlag::InlineMenuHeaders.is_enabled()
-                || FeatureFlag::CompassPiMigration.is_enabled())
+                || cfg!(all(not(target_family = "wasm"), feature = "compass_pi")))
         {
             let chevron_icon = Icon::ChevronDown
                 .to_warpui_icon(Fill::Solid(text_color))
@@ -1751,7 +1835,14 @@ impl ProfileModelSelector {
                 let tooltip_text = if !has_edit_access {
                     "Request edit access to change model".to_owned()
                 } else {
-                    "Choose an agent model".to_owned()
+                    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+                    {
+                        pi_state_tooltip.clone()
+                    }
+                    #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
+                    {
+                        "Choose an agent model".to_owned()
+                    }
                 };
 
                 let tooltip = appearance.ui_builder().tool_tip(tooltip_text);
@@ -2116,6 +2207,20 @@ impl TypedActionView for ProfileModelSelector {
                 });
                 self.set_thinking_menu_visibility(false, ctx);
             }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            ProfileModelSelectorAction::SelectCompassModelSet(id) => {
+                CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.select_model_set(id.clone(), ctx);
+                });
+                self.set_model_menu_visibility(false, ctx);
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            ProfileModelSelectorAction::ManageModelSets => {
+                self.set_model_menu_visibility(false, ctx);
+                ctx.emit(ProfileModelSelectorEvent::OpenSettings(
+                    SettingsSection::AgentModelSets,
+                ));
+            }
             ProfileModelSelectorAction::SelectAutoModel
             | ProfileModelSelectorAction::SelectReasoningModel(_) => {
                 self.handle_sidecar_selection(ctx);
@@ -2131,7 +2236,7 @@ impl TypedActionView for ProfileModelSelector {
             }
             ProfileModelSelectorAction::ToggleModelMenu => {
                 if FeatureFlag::InlineMenuHeaders.is_enabled()
-                    && !FeatureFlag::CompassPiMigration.is_enabled()
+                    && !cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
                 {
                     ctx.emit(ProfileModelSelectorEvent::ToggleInlineModelSelector);
                 } else {

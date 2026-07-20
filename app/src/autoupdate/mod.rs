@@ -39,38 +39,30 @@ use warpui::{Entity, ModelContext, SingletonEntity, ViewContext};
 pub use self::changelog::get_current_changelog;
 use self::channel_versions::fetch_channel_versions;
 
-/// OSS 下载完成后给三平台共用的 SHA-256 校验:
-/// 1. 如果 cached release 没找到匹配 asset,跳过(降级到无校验);
-/// 2. asset 没有 digest 字段(老 release),跳过;
-/// 3. 摘要不是 sha256:xxx 格式或长度不对,跳过;
-/// 4. 正常情况下读文件流式计算 sha256,匹配则返回 Ok,不匹配返回 Err 并把文件
-///    标记为失效(由调用方决定是否删除)。
-///
-/// 在 OSS 路径外不应调用本函数:其他 channel 使用 codesign / Inno 内置校验。
+/// Verifies an Atlas GitHub Release download against the SHA-256 digest returned
+/// for that exact asset. Missing or malformed digest metadata is an error: an
+/// automatic update must never silently downgrade to an unverified install.
 pub(crate) fn verify_oss_asset_sha256(
     path: &std::path::Path,
     asset_name: &str,
 ) -> anyhow::Result<()> {
-    let Some(release) = github::cached_release() else {
-        log::info!("Atlas: 没有 cached release,跳过 SHA-256 校验");
-        return Ok(());
-    };
-    let Some(asset) = release.find_asset(asset_name) else {
-        log::warn!("Atlas: cached release 中找不到 {asset_name},跳过 SHA-256 校验");
-        return Ok(());
-    };
-    let Some(expected) = asset.sha256_hex() else {
-        log::info!(
-            "Atlas: asset {asset_name} 没有可识别的 digest(可能是 sha256 之外的算法),跳过校验"
-        );
-        return Ok(());
-    };
+    let release = github::cached_release()
+        .ok_or_else(|| anyhow!("Cannot verify {asset_name}: release metadata is unavailable"))?;
+    let asset = release.find_asset(asset_name).ok_or_else(|| {
+        anyhow!(
+            "Cannot verify {asset_name}: the asset is absent from release {}",
+            release.tag_name
+        )
+    })?;
+    let expected = asset.sha256_hex().ok_or_else(|| {
+        anyhow!("Cannot verify {asset_name}: GitHub returned no valid SHA-256 digest")
+    })?;
 
     use sha2::{Digest as _, Sha256};
     use std::io::Read as _;
     let mut hasher = Sha256::new();
     let mut file = std::fs::File::open(path)
-        .with_context(|| format!("打开下载文件失败: {}", path.display()))?;
+        .with_context(|| format!("Failed to open downloaded update: {}", path.display()))?;
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -81,11 +73,11 @@ pub(crate) fn verify_oss_asset_sha256(
     }
     let actual = format!("{:x}", hasher.finalize());
     if actual == expected {
-        log::info!("Atlas: SHA-256 校验通过 ({asset_name})");
+        log::info!("Atlas update SHA-256 verified ({asset_name})");
         Ok(())
     } else {
         Err(anyhow!(
-            "SHA-256 校验失败: expected={expected} actual={actual} (asset={asset_name}, path={})",
+            "SHA-256 verification failed: expected={expected} actual={actual} (asset={asset_name}, path={})",
             path.display()
         ))
     }

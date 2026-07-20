@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use compass_core::{
-    CompassCommandInfo, CompassEvent, CompassModelInfo, CompassSession, decode_available_models,
-    decode_commands, decode_rpc_state,
+    decode_available_models, decode_commands, decode_rpc_state, CompassCommandInfo, CompassEvent,
+    CompassModelInfo, CompassSession,
 };
 use pi_rpc::{
     PiCompatibility, PiLaunchOptions, PiRuntimeProbe, ProcessError, RequestId, ThinkingLevel,
@@ -67,6 +67,23 @@ pub(crate) struct CompassSearchBackendConfig {
     pub credential_configured: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CompassMcpServerConfig {
+    pub name: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CompassLaunchPolicy {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub web_search_enabled: bool,
+    /// `None` preserves Pi's normal MCP behavior; `Some` restricts Pi to these servers.
+    pub mcp_servers: Option<Vec<String>>,
+    /// `None` preserves Pi's normal skill discovery; `Some` loads only these skill paths.
+    pub skill_paths: Option<Vec<PathBuf>>,
+}
+
 impl Default for CompassRuntime {
     fn default() -> Self {
         Self::from_environment()
@@ -97,10 +114,9 @@ impl CompassRuntime {
         self.path_env = path_env.map(OsString::from).or_else(|| env::var_os("PATH"));
         if is_bare_command(&self.pi_binary) {
             if let Some(path) = self.path_env.as_deref() {
-                if let Some(binary) = resolve_executable_in_path(
-                    self.pi_binary.to_string_lossy().as_ref(),
-                    path,
-                ) {
+                if let Some(binary) =
+                    resolve_executable_in_path(self.pi_binary.to_string_lossy().as_ref(), path)
+                {
                     self.pi_binary = binary.into_owned();
                 }
             }
@@ -130,9 +146,34 @@ impl CompassRuntime {
         &self,
         working_directory: &Path,
         session_file: Option<&Path>,
+        model_scope: &[String],
+        policy: &CompassLaunchPolicy,
     ) -> Result<CompassSession, ProcessError> {
         let mut options = self.launch_options(Some(working_directory));
         options.session_file = session_file.map(Path::to_path_buf);
+        options.models = model_scope.to_vec();
+        options.provider = policy.provider.clone();
+        options.model = policy.model.clone();
+        if !policy.web_search_enabled {
+            options
+                .excluded_tools
+                .extend(["web_search".to_owned(), "web_read".to_owned()]);
+        }
+        if let Some(servers) = &policy.mcp_servers {
+            options.excluded_tools.push("mcp".to_owned());
+            options.environment.push((
+                OsString::from("MCP_DIRECT_TOOLS"),
+                OsString::from(if servers.is_empty() {
+                    "__none__".to_owned()
+                } else {
+                    servers.join(",")
+                }),
+            ));
+        }
+        if let Some(skill_paths) = &policy.skill_paths {
+            options.disable_skills = true;
+            options.skills = skill_paths.clone();
+        }
         CompassSession::launch(&options)
     }
 
@@ -315,9 +356,8 @@ impl CompassRuntime {
                         let data = response.data.ok_or_else(|| {
                             "Pi returned an empty model selection response".to_owned()
                         })?;
-                        selected_model = Some(
-                            serde_json::from_value(data).map_err(|error| error.to_string())?,
-                        );
+                        selected_model =
+                            Some(serde_json::from_value(data).map_err(|error| error.to_string())?);
                         writer
                             .get_state(Some(RequestId::new("atlas-model-thinking-state")))
                             .await
@@ -365,9 +405,7 @@ impl CompassRuntime {
                     .next_event()
                     .await
                     .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        "Pi exited before confirming the thinking level".to_owned()
-                    })?;
+                    .ok_or_else(|| "Pi exited before confirming the thinking level".to_owned())?;
                 let CompassEvent::CommandResponse(response) = event else {
                     continue;
                 };
@@ -377,9 +415,9 @@ impl CompassRuntime {
                 return if response.success {
                     Ok(())
                 } else {
-                    Err(response.error.unwrap_or_else(|| {
-                        "Pi rejected the selected thinking level".to_owned()
-                    }))
+                    Err(response
+                        .error
+                        .unwrap_or_else(|| "Pi rejected the selected thinking level".to_owned()))
                 };
             }
         }
@@ -419,6 +457,40 @@ impl CompassRuntime {
     ) -> Result<String, String> {
         save_provider_config(&provider, base_url.trim(), api_key.trim())?;
         Ok(format!("Saved {provider}"))
+    }
+
+    pub(crate) async fn save_custom_provider(
+        &self,
+        provider: String,
+        api: String,
+        base_url: String,
+        api_key: String,
+        model_ids: Vec<String>,
+    ) -> Result<String, String> {
+        save_custom_provider(
+            provider.trim(),
+            api.trim(),
+            base_url.trim(),
+            api_key.trim(),
+            &model_ids,
+        )?;
+        Ok(format!("Added custom provider {}", provider.trim()))
+    }
+
+    pub(crate) async fn save_mcp_server(
+        &self,
+        name: String,
+        command: String,
+        args: Vec<String>,
+        url: String,
+    ) -> Result<String, String> {
+        save_mcp_server(name.trim(), command.trim(), &args, url.trim())?;
+        Ok(format!("Saved MCP server {}", name.trim()))
+    }
+
+    pub(crate) async fn delete_mcp_server(&self, name: String) -> Result<String, String> {
+        delete_mcp_server(name.trim())?;
+        Ok(format!("Removed MCP server {}", name.trim()))
     }
 
     pub(crate) async fn save_search_backend_config(
@@ -466,7 +538,8 @@ impl CompassRuntime {
     }
 
     async fn load_builtin_models(&self) -> Result<Vec<CompassModelInfo>, String> {
-        let launcher = self.resolve_executable(&self.pi_binary)
+        let launcher = self
+            .resolve_executable(&self.pi_binary)
             .ok_or_else(|| "Could not locate the installed Pi executable".to_owned())?;
         let node = self
             .resolve_executable(Path::new("node"))
@@ -583,7 +656,9 @@ fn delete_session_file_within(path: &Path, root: &Path) -> Result<(), String> {
     let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
     let path = fs::canonicalize(path).map_err(|error| error.to_string())?;
     if !path.starts_with(&root) {
-        return Err("Compass refused to delete a session outside Pi's session directory".to_owned());
+        return Err(
+            "Compass refused to delete a session outside Pi's session directory".to_owned(),
+        );
     }
     fs::remove_file(&path)
         .map_err(|error| format!("Could not delete Pi session {}: {error}", path.display()))
@@ -766,6 +841,53 @@ pub(crate) fn load_search_backend_configs() -> HashMap<String, CompassSearchBack
         .unwrap_or_default()
 }
 
+pub(crate) fn load_mcp_server_configs() -> Vec<CompassMcpServerConfig> {
+    let config = read_json(&agent_dir().join("mcp.json"));
+    let mut servers = config
+        .get("mcpServers")
+        .or_else(|| config.get("mcp-servers"))
+        .and_then(serde_json::Value::as_object)
+        .map(|servers| {
+            servers
+                .iter()
+                .map(|(name, config)| {
+                    let summary = config
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|url| format!("HTTP · {url}"))
+                        .or_else(|| {
+                            config
+                                .get("command")
+                                .and_then(serde_json::Value::as_str)
+                                .map(|command| {
+                                    let args = config
+                                        .get("args")
+                                        .and_then(serde_json::Value::as_array)
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(serde_json::Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    if args.is_empty() {
+                                        format!("stdio · {command}")
+                                    } else {
+                                        format!("stdio · {command} {args}")
+                                    }
+                                })
+                        })
+                        .unwrap_or_else(|| "Custom MCP configuration".to_owned());
+                    CompassMcpServerConfig {
+                        name: name.clone(),
+                        summary,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    servers.sort_by(|left, right| left.name.cmp(&right.name));
+    servers
+}
+
 fn save_search_backend_config(
     backend: &str,
     credential_field: Option<&str>,
@@ -868,6 +990,163 @@ fn save_provider_config(provider: &str, base_url: &str, api_key: &str) -> Result
             fs::set_permissions(&auth_path, fs::Permissions::from_mode(0o600))
                 .map_err(|error| error.to_string())?;
         }
+    }
+    Ok(())
+}
+
+fn save_custom_provider(
+    provider: &str,
+    api: &str,
+    base_url: &str,
+    api_key: &str,
+    model_ids: &[String],
+) -> Result<(), String> {
+    let directory = agent_dir();
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let models_path = directory.join("models.json");
+    let mut models = read_json(&models_path);
+    configure_custom_provider(&mut models, provider, api, base_url, model_ids)?;
+    write_json(&models_path, &models)?;
+
+    if !api_key.is_empty() {
+        let auth_path = directory.join("auth.json");
+        let mut auth = read_json(&auth_path);
+        auth.as_object_mut()
+            .ok_or_else(|| "Pi auth.json must contain a JSON object".to_owned())?
+            .insert(
+                provider.to_owned(),
+                serde_json::json!({ "type": "api_key", "key": api_key }),
+            );
+        write_json(&auth_path, &auth)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&auth_path, fs::Permissions::from_mode(0o600))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn configure_custom_provider(
+    models: &mut serde_json::Value,
+    provider: &str,
+    api: &str,
+    base_url: &str,
+    model_ids: &[String],
+) -> Result<(), String> {
+    if provider.is_empty()
+        || !provider
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+    {
+        return Err(
+            "Provider ID must use letters, numbers, dashes, underscores, or dots".to_owned(),
+        );
+    }
+    if base_url.is_empty() {
+        return Err("A base URL is required for a custom provider".to_owned());
+    }
+    if !matches!(
+        api,
+        "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai"
+    ) {
+        return Err("Choose a Pi-supported API type".to_owned());
+    }
+    let model_ids = model_ids
+        .iter()
+        .map(|model| model.trim())
+        .filter(|model| !model.is_empty())
+        .collect::<Vec<_>>();
+    if model_ids.is_empty() {
+        return Err("Add at least one model ID".to_owned());
+    }
+
+    let providers = models
+        .as_object_mut()
+        .ok_or_else(|| "Pi models.json must contain a JSON object".to_owned())?
+        .entry("providers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "Pi models.json providers must contain a JSON object".to_owned())?;
+    let config = providers
+        .entry(provider)
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| format!("Pi provider {provider} must contain a JSON object"))?;
+    config.insert("baseUrl".to_owned(), base_url.into());
+    config.insert("api".to_owned(), api.into());
+    config.insert(
+        "models".to_owned(),
+        serde_json::Value::Array(
+            model_ids
+                .into_iter()
+                .map(|id| serde_json::json!({ "id": id }))
+                .collect(),
+        ),
+    );
+    Ok(())
+}
+
+fn save_mcp_server(name: &str, command: &str, args: &[String], url: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Enter a name for the MCP server".to_owned());
+    }
+    if command.is_empty() == url.is_empty() {
+        return Err("Enter either a command or an HTTP URL".to_owned());
+    }
+    let directory = agent_dir();
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join("mcp.json");
+    let mut config = read_json(&path);
+    configure_mcp_server(&mut config, name, command, args, url)?;
+    write_json(&path, &config)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn configure_mcp_server(
+    config: &mut serde_json::Value,
+    name: &str,
+    command: &str,
+    args: &[String],
+    url: &str,
+) -> Result<(), String> {
+    let servers = config
+        .as_object_mut()
+        .ok_or_else(|| "Pi mcp.json must contain a JSON object".to_owned())?
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "Pi mcp.json mcpServers must contain a JSON object".to_owned())?;
+    let server = if url.is_empty() {
+        serde_json::json!({
+            "command": command,
+            "args": args.iter().map(|arg| arg.trim()).filter(|arg| !arg.is_empty()).collect::<Vec<_>>()
+        })
+    } else {
+        serde_json::json!({ "url": url })
+    };
+    servers.insert(name.to_owned(), server);
+    Ok(())
+}
+
+fn delete_mcp_server(name: &str) -> Result<(), String> {
+    let path = agent_dir().join("mcp.json");
+    let mut config = read_json(&path);
+    if let Some(servers) = config
+        .get_mut("mcpServers")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        servers.remove(name);
+    }
+    if path.exists() {
+        write_json(&path, &config)?;
     }
     Ok(())
 }

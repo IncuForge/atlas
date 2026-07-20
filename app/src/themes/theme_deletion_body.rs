@@ -93,7 +93,7 @@ impl ThemeDeletionBody {
                         let current_theme = active_theme_kind(ThemeSettings::as_ref(ctx), ctx);
                         if matches!(current_theme, ThemeKind::Custom(theme) if &theme == custom_theme)
                         {
-                            // Reset theme to Dark if we are deleting the current theme
+                            // Reset to Atlas's built-in dark theme if the current theme is deleted.
                             ctx.emit(ThemeDeletionBodyEvent::DeleteCurrentTheme)
                         }
                         errored = false;

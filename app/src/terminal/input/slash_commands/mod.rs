@@ -17,15 +17,18 @@ use warp_util::path::{CleanPathResult, LineAndColumnArg};
 use warpui::clipboard::ClipboardContent;
 use warpui::{SingletonEntity, ViewContext};
 
+use crate::TelemetryEvent;
 use crate::ai::blocklist::agent_view::{
-    AgentViewEntryOrigin, DismissalStrategy, EphemeralMessage, ENTER_OR_EXIT_CONFIRMATION_WINDOW,
+    AgentViewEntryOrigin, DismissalStrategy, ENTER_OR_EXIT_CONFIRMATION_WINDOW, EphemeralMessage,
 };
 use crate::ai::blocklist::drive_object_attachment_for_reference;
 use crate::ai::blocklist::{BlocklistAIHistoryModel, SlashCommandRequest};
-use crate::cloud_object::{model::persistence::ObjectStoreModel, ObjectType};
+use crate::cloud_object::{ObjectType, model::persistence::ObjectStoreModel};
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
-use crate::search::slash_command_menu::static_commands::commands::{self, COMMAND_REGISTRY};
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+use crate::compass::CompassSessionsModel;
 use crate::search::slash_command_menu::static_commands::Availability;
+use crate::search::slash_command_menu::static_commands::commands::{self, COMMAND_REGISTRY};
 use crate::search::slash_command_menu::{SlashCommandId, StaticCommand};
 use crate::server::ids::SyncId;
 use crate::server::telemetry::SlashCommandAcceptedDetails;
@@ -44,7 +47,126 @@ use crate::terminal::model::session::Session;
 use crate::terminal::view::TerminalAction;
 use crate::view_components::DismissibleToast;
 use crate::workspace::{ForkedConversationDestination, ToastStack, WorkspaceAction};
-use crate::TelemetryEvent;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PiBuiltinCommand {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub accepts_argument: bool,
+}
+
+pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
+    PiBuiltinCommand {
+        name: "settings",
+        description: "Open Compass settings",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "model",
+        description: "Select the Pi model for this conversation",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "scoped-models",
+        description: "Configure the models used for Pi model cycling",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "export",
+        description: "Export the current Pi session to HTML",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "import",
+        description: "Import and resume a Pi JSONL session",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "share",
+        description: "Share the current session through Pi",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "copy",
+        description: "Copy the last Pi response",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "name",
+        description: "Set the current Pi session name",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "session",
+        description: "Show the current Pi session and context details",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "changelog",
+        description: "Open Pi's version history",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "hotkeys",
+        description: "Open Atlas keyboard shortcuts",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "fork",
+        description: "Fork the Pi session from an earlier message",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "clone",
+        description: "Clone the current Pi session branch",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "tree",
+        description: "Open the Pi session tree",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "trust",
+        description: "Configure Pi project trust",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "login",
+        description: "Configure a Pi provider",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "logout",
+        description: "Remove Pi provider credentials",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "new",
+        description: "Start a new Pi session in this conversation",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "compact",
+        description: "Compact Pi context, optionally with custom instructions",
+        accepts_argument: true,
+    },
+    PiBuiltinCommand {
+        name: "resume",
+        description: "Resume a saved Pi session",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "reload",
+        description: "Reload Pi extensions, skills, prompts, themes, and context",
+        accepts_argument: false,
+    },
+    PiBuiltinCommand {
+        name: "quit",
+        description: "Quit Atlas",
+        accepts_argument: false,
+    },
+];
 
 #[derive(Debug, Clone)]
 pub enum AcceptSlashCommandOrSavedPrompt {
@@ -60,6 +182,9 @@ pub enum AcceptSlashCommandOrSavedPrompt {
         name: String,
     },
     PiCommand {
+        name: String,
+    },
+    PiBuiltinCommand {
         name: String,
     },
 }
@@ -342,7 +467,154 @@ impl Input {
                 self.enter_ai_mode(ctx);
                 self.close_slash_commands_menu(ctx);
             }
+            SlashCommandsEvent::SelectedPiBuiltinCommand { name } => {
+                let command = PI_BUILTIN_COMMANDS
+                    .iter()
+                    .find(|command| command.name == name)
+                    .copied();
+                self.editor.update(ctx, |editor, ctx| {
+                    let suffix = if command.is_some_and(|command| command.accepts_argument) {
+                        " "
+                    } else {
+                        ""
+                    };
+                    editor.set_buffer_text(&format!("/{name}{suffix}"), ctx);
+                });
+                self.enter_ai_mode(ctx);
+                self.close_slash_commands_menu(ctx);
+            }
         }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn execute_pi_builtin_command(
+        &mut self,
+        command: PiBuiltinCommand,
+        argument: Option<&str>,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        fn toast(message: impl Into<String>, error: bool, ctx: &mut ViewContext<Input>) {
+            let toast = if error {
+                DismissibleToast::error(message.into())
+            } else {
+                DismissibleToast::default(message.into())
+            };
+            let window_id = ctx.window_id();
+            ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                stack.add_ephemeral_toast(toast, window_id, ctx);
+            });
+        }
+
+        let conversation_id = self
+            .ai_context_model
+            .as_ref(ctx)
+            .selected_conversation_id(ctx);
+        let argument = argument.map(str::trim).filter(|value| !value.is_empty());
+        let require_conversation = |ctx: &mut ViewContext<Input>| {
+            toast(
+                format!("/{} requires an active Compass conversation", command.name),
+                true,
+                ctx,
+            );
+        };
+
+        match command.name {
+            "settings" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+                crate::settings_view::SettingsSection::WarpAgent,
+            )),
+            "model" => self.open_model_selector(ctx),
+            "scoped-models" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+                crate::settings_view::SettingsSection::AgentModelSets,
+            )),
+            "resume" | "session" | "tree" => {
+                ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+                    crate::settings_view::SettingsSection::AgentSessions,
+                ));
+                if let Some(conversation_id) = conversation_id {
+                    CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                        model.refresh_session_details(conversation_id, ctx);
+                    });
+                }
+            }
+            "login" | "logout" => {
+                ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+                    crate::settings_view::SettingsSection::AgentProviders,
+                ));
+                toast(
+                    "API credentials can be managed here; Pi subscription and OAuth sign-in flows still require Pi's interactive terminal UI",
+                    false,
+                    ctx,
+                );
+            }
+            "trust" => toast(
+                "Pi's project-trust picker is interactive-only and is not exposed by JSON-RPC; run /trust in Pi's terminal UI, then reload Compass",
+                true,
+                ctx,
+            ),
+            "hotkeys" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+                crate::settings_view::SettingsSection::Keybindings,
+            )),
+            "changelog" => ctx.open_url(
+                "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/CHANGELOG.md",
+            ),
+            "quit" => ctx.dispatch_typed_action(&WorkspaceAction::TerminateApp),
+            "copy" => {
+                let Some(conversation_id) = conversation_id else {
+                    require_conversation(ctx);
+                    return true;
+                };
+                let Some(text) = CompassSessionsModel::as_ref(ctx)
+                    .last_assistant_text(conversation_id)
+                    .filter(|text| !text.is_empty())
+                    .map(ToOwned::to_owned)
+                else {
+                    toast("Pi has no response to copy yet", true, ctx);
+                    return true;
+                };
+                ctx.clipboard().write(ClipboardContent::plain_text(text));
+                toast("Copied the last Pi response", false, ctx);
+            }
+            "new" | "reload" => {
+                let Some(conversation_id) = conversation_id else {
+                    require_conversation(ctx);
+                    return true;
+                };
+                CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.restart_session(conversation_id, command.name == "new", ctx);
+                });
+                toast(
+                    if command.name == "new" {
+                        "The next prompt will start a new Pi session"
+                    } else {
+                        "Pi resources will reload before the next prompt"
+                    },
+                    false,
+                    ctx,
+                );
+            }
+            "name" | "compact" | "clone" | "export" | "import" | "fork" => {
+                let Some(conversation_id) = conversation_id else {
+                    require_conversation(ctx);
+                    return true;
+                };
+                let result = CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.execute_builtin_command(conversation_id, command.name, argument, ctx)
+                });
+                match result {
+                    Ok(message) => toast(message, false, ctx),
+                    Err(message) => toast(message, true, ctx),
+                }
+            }
+            "share" => toast(
+                "Pi sharing requires its interactive GitHub authorization flow and is not available through JSON-RPC yet",
+                true,
+                ctx,
+            ),
+            _ => return false,
+        }
+
+        self.clear_buffer_and_reset_undo_stack(ctx);
+        true
     }
 
     /// Executes the given `command` with `argument`, if any.
@@ -676,7 +948,9 @@ impl Input {
                     .map(|path| path.to_path_buf())
                     .map(|path| path.to_string_lossy().to_string())
                 else {
-                    log::error!("Expected a valid working directory since /pr-comments is only available from the terminal");
+                    log::error!(
+                        "Expected a valid working directory since /pr-comments is only available from the terminal"
+                    );
                     return false;
                 };
 
@@ -903,9 +1177,29 @@ impl Input {
             return true;
         }
 
-        if FeatureFlag::CompassPiMigration.is_enabled()
+        if cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && self.agent_view_controller.as_ref(ctx).is_active()
         {
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            {
+                let buffer = self.buffer_text(ctx);
+                let (name, argument) = buffer
+                    .trim()
+                    .strip_prefix('/')
+                    .map(|value| {
+                        value
+                            .split_once(' ')
+                            .map_or((value, None), |(name, arg)| (name, Some(arg)))
+                    })
+                    .unwrap_or(("", None));
+                if let Some(command) = PI_BUILTIN_COMMANDS
+                    .iter()
+                    .find(|command| command.name == name)
+                    .copied()
+                {
+                    return self.execute_pi_builtin_command(command, argument, ctx);
+                }
+            }
             return false;
         }
 
@@ -960,9 +1254,29 @@ impl Input {
             return true;
         }
 
-        if FeatureFlag::CompassPiMigration.is_enabled()
+        if cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && self.agent_view_controller.as_ref(ctx).is_active()
         {
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            {
+                let buffer = self.buffer_text(ctx);
+                let (name, argument) = buffer
+                    .trim()
+                    .strip_prefix('/')
+                    .map(|value| {
+                        value
+                            .split_once(' ')
+                            .map_or((value, None), |(name, arg)| (name, Some(arg)))
+                    })
+                    .unwrap_or(("", None));
+                if let Some(command) = PI_BUILTIN_COMMANDS
+                    .iter()
+                    .find(|command| command.name == name)
+                    .copied()
+                {
+                    return self.execute_pi_builtin_command(command, argument, ctx);
+                }
+            }
             return false;
         }
 
@@ -997,10 +1311,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::terminal::model::session::command_executor::testing::TestCommandExecutor;
-    use crate::terminal::model::session::SessionInfo;
-    use crate::terminal::shell::ShellType;
     use crate::terminal::ShellLaunchData;
+    use crate::terminal::model::session::SessionInfo;
+    use crate::terminal::model::session::command_executor::testing::TestCommandExecutor;
+    use crate::terminal::shell::ShellType;
 
     fn wsl_session() -> Session {
         Session::new(

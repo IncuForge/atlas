@@ -5,10 +5,11 @@ use std::sync::{Arc, LazyLock};
 
 use compass_core::{
     decode_available_models, decode_rpc_state, decode_session_stats, CompassCommandInfo,
-    CompassEvent, CompassModelInfo, CompassReader, CompassRpcState, CompassWriter,
+    CompassEvent, CompassModelInfo, CompassReader, CompassRpcState, CompassSessionStats,
+    CompassWriter,
 };
 use futures::lock::Mutex;
-use pi_rpc::{RequestId, ThinkingLevel};
+use pi_rpc::{Command, RequestId, ThinkingLevel};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use warpui::r#async::executor::BackgroundTask;
@@ -20,8 +21,9 @@ use crate::terminal::local_shell::LocalShellState;
 
 use super::response::{CompassResponseBridge, CompassResponseStart};
 use super::runtime::{
-    CompassProviderConfig, CompassRuntime, CompassRuntimeStatus, CompassSearchBackendConfig,
-    CompassStoredSession, delete_stored_session, load_search_backend_configs, model_key,
+    delete_stored_session, load_mcp_server_configs, load_search_backend_configs, model_key,
+    CompassLaunchPolicy, CompassMcpServerConfig, CompassProviderConfig, CompassRuntime,
+    CompassRuntimeStatus, CompassSearchBackendConfig, CompassStoredSession,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +69,19 @@ pub(crate) struct CompassSessionState {
     pub last_error: Option<String>,
     pub available_models: Vec<CompassModelInfo>,
     pub rpc_state: Option<CompassRpcState>,
+    pub steering_queue: Vec<String>,
+    pub follow_up_queue: Vec<String>,
+    pub is_compacting: bool,
+    pub session_stats: Option<CompassSessionStats>,
+    pub session_tree: Option<serde_json::Value>,
+    pub fork_messages: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompassLiveSessionInfo {
+    pub conversation_id: AIConversationId,
+    pub working_directory: PathBuf,
+    pub state: CompassSessionState,
 }
 
 impl Default for CompassSessionState {
@@ -79,6 +94,12 @@ impl Default for CompassSessionState {
             last_error: None,
             available_models: Vec::new(),
             rpc_state: None,
+            steering_queue: Vec::new(),
+            follow_up_queue: Vec::new(),
+            is_compacting: false,
+            session_stats: None,
+            session_tree: None,
+            fork_messages: Vec::new(),
         }
     }
 }
@@ -100,6 +121,36 @@ struct CompassSessionBinding {
     working_directory: PathBuf,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct CompassScopedModel {
+    pub provider: String,
+    pub model_id: String,
+    pub thinking_level: Option<String>,
+}
+
+impl CompassScopedModel {
+    fn pattern(&self) -> String {
+        let model = format!("{}/{}", self.provider, self.model_id);
+        self.thinking_level
+            .as_deref()
+            .filter(|level| !level.is_empty())
+            .map_or(model.clone(), |level| format!("{model}:{level}"))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct CompassModelSet {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<CompassScopedModel>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct CompassModelSetsFile {
+    active_id: Option<String>,
+    sets: Vec<CompassModelSet>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum CompassSessionsEvent {
     CatalogUpdated,
@@ -107,6 +158,7 @@ pub(crate) enum CompassSessionsEvent {
     CommandsUpdated,
     PackagesUpdated,
     StoredSessionsUpdated,
+    ModelSetsUpdated,
     Started {
         conversation_id: AIConversationId,
     },
@@ -140,6 +192,8 @@ pub(crate) struct CompassSessionsModel {
     provider_messages: HashMap<String, String>,
     search_backend_configs: HashMap<String, CompassSearchBackendConfig>,
     search_backend_messages: HashMap<String, String>,
+    mcp_servers: Vec<CompassMcpServerConfig>,
+    mcp_message: Option<String>,
     commands: Vec<CompassCommandInfo>,
     commands_error: Option<String>,
     package_message: Option<String>,
@@ -152,6 +206,9 @@ pub(crate) struct CompassSessionsModel {
     stored_sessions_loading: bool,
     stored_sessions_error: Option<String>,
     pending_resume: Option<CompassSessionBinding>,
+    model_sets_path: PathBuf,
+    model_sets: Vec<CompassModelSet>,
+    active_model_set_id: Option<String>,
     session_bindings_path: PathBuf,
     session_bindings: HashMap<String, CompassSessionBinding>,
     sessions: HashMap<AIConversationId, ManagedCompassSession>,
@@ -170,6 +227,8 @@ impl CompassSessionsModel {
         let session_bindings_path =
             warp_core::paths::state_dir().join("compass-session-bindings.json");
         let session_bindings = load_session_bindings(&session_bindings_path);
+        let model_sets_path = warp_core::paths::state_dir().join("compass-model-sets.json");
+        let model_sets_file = load_model_sets(&model_sets_path);
         Self {
             runtime: CompassRuntime::default(),
             catalog_status: CompassCatalogStatus::NotLoaded,
@@ -187,6 +246,8 @@ impl CompassSessionsModel {
             provider_messages: HashMap::new(),
             search_backend_configs: load_search_backend_configs(),
             search_backend_messages: HashMap::new(),
+            mcp_servers: load_mcp_server_configs(),
+            mcp_message: None,
             commands: Vec::new(),
             commands_error: None,
             package_message: None,
@@ -199,6 +260,9 @@ impl CompassSessionsModel {
             stored_sessions_loading: false,
             stored_sessions_error: None,
             pending_resume: None,
+            model_sets_path,
+            model_sets: model_sets_file.sets,
+            active_model_set_id: model_sets_file.active_id,
             session_bindings_path,
             session_bindings,
             sessions: HashMap::new(),
@@ -242,8 +306,7 @@ impl CompassSessionsModel {
             shell_state.get_interactive_path_env_var(ctx)
         });
         #[cfg(not(feature = "local_tty"))]
-        let path_future =
-            futures::FutureExt::boxed(futures::future::ready(None::<Option<String>>));
+        let path_future = futures::FutureExt::boxed(futures::future::ready(None::<Option<String>>));
         ctx.spawn(
             async move {
                 let runtime = runtime.with_search_path(path_future.await);
@@ -256,10 +319,19 @@ impl CompassSessionsModel {
                 model.runtime_status = Some(status);
                 ctx.emit(CompassSessionsEvent::RuntimeStatusUpdated);
                 model.refresh_catalog(ctx);
+                model.ensure_commands(ctx);
                 ctx.notify();
             },
         );
         ctx.notify();
+    }
+
+    pub(crate) fn ensure_catalog(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.runtime_status.is_none() {
+            self.refresh_runtime_status(ctx);
+        } else {
+            self.refresh_catalog(ctx);
+        }
     }
 
     pub(crate) fn is_model_available(&self, provider: &str, model_id: &str) -> bool {
@@ -296,12 +368,153 @@ impl CompassSessionsModel {
         ctx.notify();
     }
 
+    pub(crate) fn mcp_servers(&self) -> &[CompassMcpServerConfig] {
+        &self.mcp_servers
+    }
+
+    pub(crate) fn mcp_message(&self) -> Option<&str> {
+        self.mcp_message.as_deref()
+    }
+
     pub(crate) fn selected_model(&self) -> Option<&CompassModelInfo> {
         self.selected_model.as_ref()
     }
 
     pub(crate) fn selected_thinking_level(&self) -> Option<ThinkingLevel> {
         self.selected_thinking_level
+    }
+
+    pub(crate) fn model_sets(&self) -> &[CompassModelSet] {
+        &self.model_sets
+    }
+
+    pub(crate) fn active_model_set_id(&self) -> Option<&str> {
+        self.active_model_set_id.as_deref()
+    }
+
+    pub(crate) fn active_model_set(&self) -> Option<&CompassModelSet> {
+        let active_id = self.active_model_set_id.as_deref()?;
+        self.model_sets.iter().find(|set| set.id == active_id)
+    }
+
+    pub(crate) fn create_model_set(&mut self, name: String, ctx: &mut ModelContext<Self>) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let models = self
+            .selected_model
+            .as_ref()
+            .map(|model| {
+                vec![CompassScopedModel {
+                    provider: model.provider.clone(),
+                    model_id: model.id.clone(),
+                    thinking_level: self
+                        .selected_thinking_level
+                        .map(|level| level.as_str().to_owned()),
+                }]
+            })
+            .unwrap_or_default();
+        self.model_sets.push(CompassModelSet {
+            id: id.clone(),
+            name: name.to_owned(),
+            models,
+        });
+        self.active_model_set_id = Some(id);
+        self.save_model_sets(ctx);
+    }
+
+    pub(crate) fn select_model_set(&mut self, id: Option<String>, ctx: &mut ModelContext<Self>) {
+        self.active_model_set_id = id.filter(|id| self.model_sets.iter().any(|set| &set.id == id));
+        self.save_model_sets(ctx);
+    }
+
+    pub(crate) fn delete_model_set(&mut self, id: &str, ctx: &mut ModelContext<Self>) {
+        self.model_sets.retain(|set| set.id != id);
+        if self.active_model_set_id.as_deref() == Some(id) {
+            self.active_model_set_id = None;
+        }
+        self.save_model_sets(ctx);
+    }
+
+    pub(crate) fn toggle_model_in_set(
+        &mut self,
+        set_id: &str,
+        provider: String,
+        model_id: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(set) = self.model_sets.iter_mut().find(|set| set.id == set_id) else {
+            return;
+        };
+        if let Some(index) = set
+            .models
+            .iter()
+            .position(|model| model.provider == provider && model.model_id == model_id)
+        {
+            set.models.remove(index);
+        } else {
+            set.models.push(CompassScopedModel {
+                provider,
+                model_id,
+                thinking_level: None,
+            });
+        }
+        self.save_model_sets(ctx);
+    }
+
+    pub(crate) fn move_model_in_set(
+        &mut self,
+        set_id: &str,
+        index: usize,
+        direction: isize,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(set) = self.model_sets.iter_mut().find(|set| set.id == set_id) else {
+            return;
+        };
+        let target = index.checked_add_signed(direction);
+        if let Some(target) = target.filter(|target| *target < set.models.len()) {
+            set.models.swap(index, target);
+            self.save_model_sets(ctx);
+        }
+    }
+
+    pub(crate) fn set_model_set_thinking(
+        &mut self,
+        set_id: &str,
+        provider: &str,
+        model_id: &str,
+        thinking_level: Option<String>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(model) = self
+            .model_sets
+            .iter_mut()
+            .find(|set| set.id == set_id)
+            .and_then(|set| {
+                set.models
+                    .iter_mut()
+                    .find(|model| model.provider == provider && model.model_id == model_id)
+            })
+        else {
+            return;
+        };
+        model.thinking_level = thinking_level;
+        self.save_model_sets(ctx);
+    }
+
+    fn save_model_sets(&self, ctx: &mut ModelContext<Self>) {
+        save_model_sets(
+            &self.model_sets_path,
+            &CompassModelSetsFile {
+                active_id: self.active_model_set_id.clone(),
+                sets: self.model_sets.clone(),
+            },
+        );
+        ctx.emit(CompassSessionsEvent::ModelSetsUpdated);
+        ctx.notify();
     }
 
     pub(crate) fn commands(&self) -> &[CompassCommandInfo] {
@@ -442,6 +655,12 @@ impl CompassSessionsModel {
         );
     }
 
+    pub(crate) fn ensure_commands(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.commands.is_empty() && self.commands_error.is_none() {
+            self.refresh_commands(ctx);
+        }
+    }
+
     pub(crate) fn set_default_model(
         &mut self,
         provider: String,
@@ -472,8 +691,8 @@ impl CompassSessionsModel {
                 }
                 match result {
                     Ok((selected, thinking_level)) => {
-                        let thinking_level = thinking_level
-                            .and_then(|level| selected.clamp_thinking_level(level));
+                        let thinking_level =
+                            thinking_level.and_then(|level| selected.clamp_thinking_level(level));
                         model.apply_model_to_live_sessions(&selected, ctx);
                         if let Some(level) = thinking_level {
                             model.apply_thinking_level_to_live_sessions(level, ctx);
@@ -565,6 +784,81 @@ impl CompassSessionsModel {
                         model.catalog_error = Some(message);
                     }
                 }
+                ctx.notify();
+            },
+        );
+        ctx.notify();
+    }
+
+    pub(crate) fn save_custom_provider(
+        &mut self,
+        provider: String,
+        api: String,
+        base_url: String,
+        api_key: String,
+        model_ids: Vec<String>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.provider_messages
+            .insert(provider.clone(), "Saving custom provider…".to_owned());
+        let runtime = self.runtime.clone();
+        ctx.spawn(
+            async move {
+                runtime
+                    .save_custom_provider(provider.clone(), api, base_url, api_key, model_ids)
+                    .await
+                    .map(|message| (provider, message))
+            },
+            |model, result, ctx| {
+                match result {
+                    Ok((provider, message)) => {
+                        model.provider_messages.insert(provider, message);
+                        model.catalog_status = CompassCatalogStatus::NotLoaded;
+                        model.refresh_catalog(ctx);
+                    }
+                    Err(message) => model.catalog_error = Some(message),
+                }
+                ctx.notify();
+            },
+        );
+        ctx.notify();
+    }
+
+    pub(crate) fn save_mcp_server(
+        &mut self,
+        name: String,
+        command: String,
+        args: Vec<String>,
+        url: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.mcp_message = Some("Saving MCP server…".to_owned());
+        let runtime = self.runtime.clone();
+        ctx.spawn(
+            async move { runtime.save_mcp_server(name, command, args, url).await },
+            |model, result, ctx| {
+                model.mcp_message = Some(match result {
+                    Ok(message) => message,
+                    Err(message) => format!("MCP save failed: {message}"),
+                });
+                model.mcp_servers = load_mcp_server_configs();
+                ctx.notify();
+            },
+        );
+        ctx.notify();
+    }
+
+    pub(crate) fn delete_mcp_server(&mut self, name: String, ctx: &mut ModelContext<Self>) {
+        self.mcp_message = Some(format!("Removing {name}…"));
+        let runtime = self.runtime.clone();
+        ctx.spawn(
+            async move { runtime.delete_mcp_server(name).await },
+            |model, result, ctx| {
+                model.mcp_message = Some(match result {
+                    Ok(message) => message,
+                    Err(message) => format!("MCP removal failed: {message}"),
+                });
+                model.mcp_servers = load_mcp_server_configs();
                 ctx.notify();
             },
         );
@@ -731,13 +1025,12 @@ impl CompassSessionsModel {
                         model.catalog = snapshot.models;
                         model.available_models = snapshot.available_models;
                         model.provider_configs = snapshot.provider_configs;
-                        model.selected_thinking_level = snapshot.selected_model.as_ref().and_then(
-                            |selected| {
+                        model.selected_thinking_level =
+                            snapshot.selected_model.as_ref().and_then(|selected| {
                                 snapshot
                                     .thinking_level
                                     .and_then(|level| selected.clamp_thinking_level(level))
-                            },
-                        );
+                            });
                         model.selected_model = snapshot.selected_model;
                         model.catalog_warning = snapshot.warning;
                         model.catalog_status = CompassCatalogStatus::Ready;
@@ -768,10 +1061,296 @@ impl CompassSessionsModel {
             .map(|session| &session.state)
     }
 
+    pub(crate) fn live_sessions(&self) -> Vec<CompassLiveSessionInfo> {
+        self.sessions
+            .iter()
+            .map(|(conversation_id, session)| CompassLiveSessionInfo {
+                conversation_id: *conversation_id,
+                working_directory: session.working_directory.clone(),
+                state: session.state.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn last_assistant_text(&self, conversation_id: AIConversationId) -> Option<&str> {
+        self.session_state(conversation_id)
+            .map(|state| state.assistant_text.as_str())
+    }
+
+    pub(crate) fn is_session_running(&self, conversation_id: AIConversationId) -> bool {
+        self.session_state(conversation_id)
+            .is_some_and(|state| state.status == CompassSessionStatus::Running)
+    }
+
+    pub(crate) fn queue_follow_up(
+        &mut self,
+        conversation_id: AIConversationId,
+        message: String,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<(), String> {
+        if !self.is_session_running(conversation_id) {
+            return Err("The Pi session is not currently generating a response".to_owned());
+        }
+        self.send_session_commands(
+            conversation_id,
+            vec![Command::FollowUp {
+                id: None,
+                message,
+                images: Vec::new(),
+            }],
+            ctx,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn respond_to_extension_ui(
+        &mut self,
+        conversation_id: AIConversationId,
+        request_id: String,
+        value: Option<String>,
+        confirmed: Option<bool>,
+        cancelled: Option<bool>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.send_session_commands(
+            conversation_id,
+            vec![Command::ExtensionUiResponse {
+                id: request_id,
+                value,
+                confirmed,
+                cancelled,
+            }],
+            ctx,
+        );
+    }
+
+    pub(crate) fn restart_session(
+        &mut self,
+        conversation_id: AIConversationId,
+        start_fresh: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.remove_session(conversation_id, ctx);
+        if start_fresh {
+            self.session_bindings.remove(&conversation_id.to_string());
+            save_session_bindings(&self.session_bindings_path, &self.session_bindings);
+        }
+    }
+
+    pub(crate) fn refresh_session_details(
+        &mut self,
+        conversation_id: AIConversationId,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.send_session_commands(
+            conversation_id,
+            vec![
+                Command::GetState { id: None },
+                Command::GetSessionStats { id: None },
+                Command::GetTree { id: None },
+                Command::GetForkMessages { id: None },
+            ],
+            ctx,
+        );
+    }
+
+    pub(crate) fn execute_builtin_command(
+        &mut self,
+        conversation_id: AIConversationId,
+        name: &str,
+        argument: Option<&str>,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<String, String> {
+        if !self.sessions.contains_key(&conversation_id) {
+            return Err(format!("/{name} requires a running Pi session"));
+        }
+
+        let (commands, message) = match name {
+            "name" => {
+                let name = argument.ok_or_else(|| "/name requires a session name".to_owned())?;
+                (
+                    vec![Command::SetSessionName {
+                        id: None,
+                        name: name.to_owned(),
+                    }],
+                    format!("Renaming the Pi session to {name}"),
+                )
+            }
+            "compact" => (
+                vec![Command::Compact {
+                    id: None,
+                    custom_instructions: argument.map(ToOwned::to_owned),
+                }],
+                "Pi context compaction started".to_owned(),
+            ),
+            "clone" => (
+                vec![Command::Clone { id: None }, Command::GetState { id: None }],
+                "Cloning the current Pi session branch".to_owned(),
+            ),
+            "export" => (
+                vec![Command::ExportHtml {
+                    id: None,
+                    output_path: argument.map(ToOwned::to_owned),
+                }],
+                "Exporting the current Pi session".to_owned(),
+            ),
+            "import" => {
+                let path =
+                    argument.ok_or_else(|| "/import requires a JSONL file path".to_owned())?;
+                let path = PathBuf::from(path);
+                if !path.is_file() {
+                    return Err(format!("Pi session file not found: {}", path.display()));
+                }
+                (
+                    vec![
+                        Command::SwitchSession {
+                            id: None,
+                            session_path: path.to_string_lossy().into_owned(),
+                        },
+                        Command::GetState { id: None },
+                    ],
+                    format!("Importing Pi session {}", path.display()),
+                )
+            }
+            "fork" => {
+                let Some(entry_id) = argument else {
+                    self.send_session_commands(
+                        conversation_id,
+                        vec![Command::GetForkMessages { id: None }],
+                        ctx,
+                    );
+                    return Err(
+                        "Choose a branch point from the Pi session tree before forking".to_owned(),
+                    );
+                };
+                (
+                    vec![
+                        Command::Fork {
+                            id: None,
+                            entry_id: entry_id.to_owned(),
+                        },
+                        Command::GetState { id: None },
+                    ],
+                    "Forking the Pi session".to_owned(),
+                )
+            }
+            _ => return Err(format!("/{name} is not a Pi RPC command")),
+        };
+        self.send_session_commands(conversation_id, commands, ctx);
+        Ok(message)
+    }
+
+    pub(crate) fn fork_session(
+        &mut self,
+        conversation_id: AIConversationId,
+        entry_id: String,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<String, String> {
+        self.execute_builtin_command(conversation_id, "fork", Some(&entry_id), ctx)
+    }
+
+    fn send_session_commands(
+        &mut self,
+        conversation_id: AIConversationId,
+        commands: Vec<Command>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(session) = self.sessions.get(&conversation_id) else {
+            return;
+        };
+        let generation = session.generation;
+        let writer = Arc::clone(&session.writer);
+        ctx.spawn(
+            async move {
+                let mut writer = writer.lock().await;
+                for command in commands {
+                    writer
+                        .send(&command)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            },
+            move |model, result, ctx| {
+                if let Err(message) = result {
+                    model.fail_session(conversation_id, generation, message, ctx);
+                }
+            },
+        );
+    }
+
+    fn launch_policy(
+        &self,
+        profile: &api::CompassProfilePolicy,
+        web_search_enabled: bool,
+    ) -> CompassLaunchPolicy {
+        let denied_mcp = profile.mcp_denylist.iter().collect::<HashSet<_>>();
+        let mcp_servers = if !profile.mcp_allowlist.is_empty() {
+            Some(
+                profile
+                    .mcp_allowlist
+                    .iter()
+                    .filter(|name| !denied_mcp.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        } else if !profile.mcp_denylist.is_empty() {
+            Some(
+                self.mcp_servers
+                    .iter()
+                    .map(|server| &server.name)
+                    .filter(|name| !denied_mcp.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+
+        let denied_skills = profile.skill_denylist.iter().collect::<HashSet<_>>();
+        let skill_paths = if !profile.skill_allowlist.is_empty() {
+            Some(
+                profile
+                    .skill_allowlist
+                    .iter()
+                    .filter(|path| !denied_skills.contains(path))
+                    .map(PathBuf::from)
+                    .collect::<Vec<_>>(),
+            )
+        } else if !profile.skill_denylist.is_empty() {
+            let mut paths = self
+                .commands
+                .iter()
+                .filter(|command| command.source.eq_ignore_ascii_case("skill"))
+                .filter_map(|command| command.location.as_ref())
+                .filter(|path| !denied_skills.contains(path))
+                .map(PathBuf::from)
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths.dedup();
+            // A denylist can only be converted to Pi's explicit --skill arguments once the
+            // installed skill inventory is available. Leaving skills unrestricted is safer
+            // than accidentally disabling every skill during a transient discovery failure.
+            (!paths.is_empty()).then_some(paths)
+        } else {
+            None
+        };
+
+        CompassLaunchPolicy {
+            provider: profile.provider.clone(),
+            model: profile.model.clone(),
+            web_search_enabled,
+            mcp_servers,
+            skill_paths,
+        }
+    }
+
     fn start_session(
         &mut self,
         conversation_id: AIConversationId,
         working_directory: &Path,
+        policy: &api::CompassProfilePolicy,
+        web_search_enabled: bool,
         ctx: &mut ModelContext<Self>,
     ) -> Result<(), String> {
         let binding_key = conversation_id.to_string();
@@ -791,9 +1370,24 @@ impl CompassSessionsModel {
             self.session_bindings.remove(&binding_key);
             save_session_bindings(&self.session_bindings_path, &self.session_bindings);
         }
+        let model_scope = self
+            .active_model_set()
+            .map(|set| {
+                set.models
+                    .iter()
+                    .map(CompassScopedModel::pattern)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let launch_policy = self.launch_policy(policy, web_search_enabled);
         let session = self
             .runtime
-            .launch(working_directory, session_file.as_deref())
+            .launch(
+                working_directory,
+                session_file.as_deref(),
+                &model_scope,
+                &launch_policy,
+            )
             .map_err(|error| error.to_string())?;
         let (process, writer, reader) = session.into_parts();
         let generation = self.next_generation;
@@ -825,6 +1419,8 @@ impl CompassSessionsModel {
         working_directory: &Path,
         response_start: CompassResponseStart,
         message: String,
+        policy: &api::CompassProfilePolicy,
+        web_search_enabled: bool,
         cancellation_rx: futures::channel::oneshot::Receiver<()>,
         ctx: &mut ModelContext<Self>,
     ) -> Result<api::ResponseStream, String> {
@@ -835,17 +1431,37 @@ impl CompassSessionsModel {
         {
             self.remove_session(conversation_id, ctx);
         }
-        if !self.sessions.contains_key(&conversation_id) {
-            self.start_session(conversation_id, working_directory, ctx)?;
+        let started_session = !self.sessions.contains_key(&conversation_id);
+        if started_session {
+            self.start_session(
+                conversation_id,
+                working_directory,
+                policy,
+                web_search_enabled,
+                ctx,
+            )?;
         }
         let model_request_id = self.next_request_id("prompt-model");
         let thinking_request_id = self.next_request_id("prompt-thinking");
         let request_id = self.next_request_id("prompt");
-        let selected_model = self
-            .selected_model
+        let use_scope_startup_model = started_session && self.active_model_set().is_some();
+        let profile_model = policy
+            .provider
             .as_ref()
-            .map(|model| (model.provider.clone(), model.id.clone()));
-        let selected_thinking_level = self.selected_thinking_level;
+            .zip(policy.model.as_ref())
+            .map(|(provider, model)| (provider.clone(), model.clone()));
+        let selected_model = profile_model.or_else(|| {
+            (!use_scope_startup_model)
+                .then(|| {
+                    self.selected_model
+                        .as_ref()
+                        .map(|model| (model.provider.clone(), model.id.clone()))
+                })
+                .flatten()
+        });
+        let selected_thinking_level = (!use_scope_startup_model)
+            .then_some(self.selected_thinking_level)
+            .flatten();
         let Some(session) = self.sessions.get_mut(&conversation_id) else {
             return Err("Compass session is not running".to_owned());
         };
@@ -956,9 +1572,7 @@ impl CompassSessionsModel {
     ) -> Option<PathBuf> {
         self.session_bindings
             .get(&conversation_id.to_string())
-            .filter(|binding| {
-                binding.session_file.is_file() && binding.working_directory.is_dir()
-            })
+            .filter(|binding| binding.session_file.is_file() && binding.working_directory.is_dir())
             .map(|binding| binding.working_directory.clone())
     }
 
@@ -1074,7 +1688,10 @@ impl CompassSessionsModel {
         match &event {
             CompassEvent::CommandResponse(response)
                 if !response.success
-                    && matches!(response.command.as_str(), "set_model" | "set_thinking_level") =>
+                    && matches!(
+                        response.command.as_str(),
+                        "set_model" | "set_thinking_level"
+                    ) =>
             {
                 let message = response
                     .error
@@ -1090,9 +1707,7 @@ impl CompassSessionsModel {
                 if response.success && response.command == "set_model" =>
             {
                 if let Some(data) = response.data.as_ref() {
-                    if let Ok(model) =
-                        serde_json::from_value::<CompassModelInfo>(data.clone())
-                    {
+                    if let Ok(model) = serde_json::from_value::<CompassModelInfo>(data.clone()) {
                         log::info!(
                             "Compass Pi session switched to {}/{}",
                             model.provider,
@@ -1116,17 +1731,20 @@ impl CompassSessionsModel {
             }
             CompassEvent::AgentSettled => request_session_stats = true,
             CompassEvent::CommandResponse(response) if response.command == "get_session_stats" => {
-                let context_window_usage = response
+                let stats = response
                     .success
                     .then(|| response.data.clone())
                     .flatten()
-                    .and_then(|data| decode_session_stats(data).ok())
-                    .and_then(|stats| stats.context_usage)
+                    .and_then(|data| decode_session_stats(data).ok());
+                let context_window_usage = stats
+                    .as_ref()
+                    .and_then(|stats| stats.context_usage.as_ref())
                     .map(|usage| {
                         usage
                             .percent
                             .map_or(0.0, |percent| (percent / 100.0).clamp(0.0, 1.0))
                     });
+                session.state.session_stats = stats;
                 if let Some(mut bridge) = session.response.take() {
                     bridge.finish(context_window_usage);
                 }
@@ -1295,12 +1913,40 @@ impl CompassSessionState {
                         }
                         Err(error) => self.last_error = Some(error.to_string()),
                     },
+                    "get_session_stats" => match decode_session_stats(data) {
+                        Ok(stats) => self.session_stats = Some(stats),
+                        Err(error) => self.last_error = Some(error.to_string()),
+                    },
+                    "get_tree" => self.session_tree = Some(data),
+                    "get_fork_messages" => {
+                        self.fork_messages = data
+                            .get("messages")
+                            .and_then(serde_json::Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|message| {
+                                Some((
+                                    message.get("entryId")?.as_str()?.to_owned(),
+                                    message.get("text")?.as_str()?.to_owned(),
+                                ))
+                            })
+                            .collect();
+                    }
                     _ => {}
                 }
             }
             CompassEvent::CommandResponse(response) => {
                 self.last_error = response.error.clone();
             }
+            CompassEvent::QueueChanged {
+                steering,
+                follow_up,
+            } => {
+                self.steering_queue.clone_from(steering);
+                self.follow_up_queue.clone_from(follow_up);
+            }
+            CompassEvent::CompactionStarted => self.is_compacting = true,
+            CompassEvent::CompactionFinished => self.is_compacting = false,
             CompassEvent::AgentStarted if self.status != CompassSessionStatus::Failed => {
                 self.status = CompassSessionStatus::Running
             }
@@ -1391,6 +2037,26 @@ fn load_session_bindings(path: &Path) -> HashMap<String, CompassSessionBinding> 
         .ok()
         .and_then(|contents| serde_json::from_slice(&contents).ok())
         .unwrap_or_default()
+}
+
+fn load_model_sets(path: &Path) -> CompassModelSetsFile {
+    fs::read(path)
+        .ok()
+        .and_then(|contents| serde_json::from_slice(&contents).ok())
+        .unwrap_or_default()
+}
+
+fn save_model_sets(path: &Path, model_sets: &CompassModelSetsFile) {
+    let result = (|| -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let contents = serde_json::to_vec_pretty(model_sets).map_err(|error| error.to_string())?;
+        fs::write(path, contents).map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        log::warn!("Could not persist Compass model sets: {error}");
+    }
 }
 
 fn resumable_session_file(

@@ -1,5 +1,6 @@
 use super::*;
 use crate::util::color::OPAQUE;
+use settings_value::SettingsValue as _;
 
 // --- VS Code 2026 Dark 内置主题测试 ---
 
@@ -274,22 +275,44 @@ fn vscode_2026_dark_ui_colors_override_works() {
     );
 }
 
-/// 验证 ThemeKind::VsCode2026Dark 已注册到默认配置中。
 #[test]
-fn vscode_2026_dark_registered_in_default_config() {
+fn atlas_registers_only_herakles_built_in_themes() {
     let config = WarpThemeConfig::default();
-    let theme = config.theme_map.get(&ThemeKind::VsCode2026Dark);
-    assert!(theme.is_some(), "VsCode2026Dark 应存在于默认主题配置中");
-    assert_eq!(theme.unwrap().name(), Some("VS Code 2026 Dark".to_string()));
+    assert_eq!(config.theme_map.len(), 2);
+    assert_eq!(
+        config.theme_map.get(&ThemeKind::Herakles).unwrap().name(),
+        Some("Herakles".to_string())
+    );
+    assert_eq!(
+        config
+            .theme_map
+            .get(&ThemeKind::HeraklesLight)
+            .unwrap()
+            .name(),
+        Some("Herakles Light".to_string())
+    );
 }
 
-/// 验证 ThemeKind::VsCode2026Dark 的 Display 输出。
 #[test]
-fn vscode_2026_dark_display_name() {
+fn greece_settings_migrate_to_herakles() {
+    let restored: ThemeKind = serde_json::from_str(r#""Greece""#).unwrap();
+    assert_eq!(restored, ThemeKind::Herakles);
+    assert_eq!(serde_json::to_string(&restored).unwrap(), r#""Herakles""#);
     assert_eq!(
-        format!("{}", ThemeKind::VsCode2026Dark),
-        "VS Code 2026 Dark"
+        ThemeKind::from_file_value(&serde_json::json!("greece")),
+        Some(ThemeKind::Herakles)
     );
+}
+
+#[test]
+fn herakles_is_the_default_dark_and_system_theme_pair_is_complete() {
+    assert_eq!(ThemeKind::default(), ThemeKind::Herakles);
+    assert_eq!(format!("{}", ThemeKind::Herakles), "Herakles");
+    assert_eq!(format!("{}", ThemeKind::HeraklesLight), "Herakles Light");
+
+    let system_themes = SelectedSystemThemes::default();
+    assert_eq!(system_themes.dark, ThemeKind::Herakles);
+    assert_eq!(system_themes.light, ThemeKind::HeraklesLight);
 }
 
 #[test]

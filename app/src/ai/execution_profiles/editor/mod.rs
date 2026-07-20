@@ -27,14 +27,13 @@ use crate::{
 use ai::api_keys::{ApiKeyManager, ApiKeyManagerEvent};
 use itertools::Itertools;
 use regex::Regex;
-use warp_core::features::FeatureFlag;
 use warpui::ui_components::switch::SwitchStateHandle;
 
 use std::path::{Path, PathBuf};
 use warpui::{
     elements::{
         Align, ChildView, ClippedScrollStateHandle, ClippedScrollable, Container, Flex,
-        MouseStateHandle, ParentElement, ScrollbarWidth, Text,
+        MouseStateHandle, ParentElement, ScrollbarWidth,
     },
     AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -158,6 +157,30 @@ pub enum ExecutionProfileEditorViewAction {
     RemoveFromMCPDenylist {
         id: uuid::Uuid,
     },
+    AddToCompassMCPAllowlist {
+        name: String,
+    },
+    RemoveFromCompassMCPAllowlist {
+        name: String,
+    },
+    AddToCompassMCPDenylist {
+        name: String,
+    },
+    RemoveFromCompassMCPDenylist {
+        name: String,
+    },
+    AddToCompassSkillAllowlist {
+        path: String,
+    },
+    RemoveFromCompassSkillAllowlist {
+        path: String,
+    },
+    AddToCompassSkillDenylist {
+        path: String,
+    },
+    RemoveFromCompassSkillDenylist {
+        path: String,
+    },
     DeleteProfile,
     SetWebSearchEnabled {
         enabled: bool,
@@ -194,6 +217,17 @@ pub struct ExecutionProfileEditorView {
     mcp_allowlist_mouse_state_handles: Vec<MouseStateHandle>,
     mcp_denylist_dropdown: ViewHandle<FilterableDropdown<ExecutionProfileEditorViewAction>>,
     mcp_denylist_mouse_state_handles: Vec<MouseStateHandle>,
+    compass_mcp_allowlist_dropdown:
+        ViewHandle<FilterableDropdown<ExecutionProfileEditorViewAction>>,
+    compass_mcp_allowlist_mouse_state_handles: Vec<MouseStateHandle>,
+    compass_mcp_denylist_dropdown: ViewHandle<FilterableDropdown<ExecutionProfileEditorViewAction>>,
+    compass_mcp_denylist_mouse_state_handles: Vec<MouseStateHandle>,
+    compass_skill_allowlist_dropdown:
+        ViewHandle<FilterableDropdown<ExecutionProfileEditorViewAction>>,
+    compass_skill_allowlist_mouse_state_handles: Vec<MouseStateHandle>,
+    compass_skill_denylist_dropdown:
+        ViewHandle<FilterableDropdown<ExecutionProfileEditorViewAction>>,
+    compass_skill_denylist_mouse_state_handles: Vec<MouseStateHandle>,
     profile_name_editor: ViewHandle<EditorView>,
     delete_button: ViewHandle<ActionButton>,
     tooltip_mouse_state_handles: TooltipMouseStateHandles,
@@ -413,6 +447,27 @@ impl ExecutionProfileEditorView {
             dropdown
         });
 
+        let compass_mcp_allowlist_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_menu_header_to_static("Allow a Pi MCP server");
+            dropdown
+        });
+        let compass_mcp_denylist_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_menu_header_to_static("Block a Pi MCP server");
+            dropdown
+        });
+        let compass_skill_allowlist_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_menu_header_to_static("Allow a Pi skill");
+            dropdown
+        });
+        let compass_skill_denylist_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = FilterableDropdown::new(ctx);
+            dropdown.set_menu_header_to_static("Block a Pi skill");
+            dropdown
+        });
+
         let permissions = BlocklistAIPermissions::as_ref(ctx);
         let profile_data = permissions.permissions_profile_for_id(ctx, profile_id);
 
@@ -424,6 +479,26 @@ impl ExecutionProfileEditorView {
 
         let mcp_denylist_mouse_state_handles = profile_data
             .mcp_denylist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        let compass_mcp_allowlist_mouse_state_handles = profile_data
+            .compass_mcp_allowlist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        let compass_mcp_denylist_mouse_state_handles = profile_data
+            .compass_mcp_denylist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        let compass_skill_allowlist_mouse_state_handles = profile_data
+            .compass_skill_allowlist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        let compass_skill_denylist_mouse_state_handles = profile_data
+            .compass_skill_denylist
             .iter()
             .map(|_| Default::default())
             .collect();
@@ -565,6 +640,14 @@ impl ExecutionProfileEditorView {
             mcp_allowlist_mouse_state_handles,
             mcp_denylist_dropdown,
             mcp_denylist_mouse_state_handles,
+            compass_mcp_allowlist_dropdown,
+            compass_mcp_allowlist_mouse_state_handles,
+            compass_mcp_denylist_dropdown,
+            compass_mcp_denylist_mouse_state_handles,
+            compass_skill_allowlist_dropdown,
+            compass_skill_allowlist_mouse_state_handles,
+            compass_skill_denylist_dropdown,
+            compass_skill_denylist_mouse_state_handles,
             profile_name_editor,
             delete_button,
             tooltip_mouse_state_handles: Default::default(),
@@ -630,7 +713,7 @@ impl ExecutionProfileEditorView {
 
         ctx.subscribe_to_model(&LLMPreferences::handle(ctx), |me, _, event, ctx| {
             #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-            if FeatureFlag::CompassPiMigration.is_enabled() {
+            if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                 me.refresh_compass_model_dropdown(ctx);
                 return;
             }
@@ -754,7 +837,7 @@ impl ExecutionProfileEditorView {
             &ApiKeyManager::handle(ctx),
             |me, _model, _event: &ApiKeyManagerEvent, ctx| {
                 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-                if FeatureFlag::CompassPiMigration.is_enabled() {
+                if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                     me.refresh_compass_model_dropdown(ctx);
                     return;
                 }
@@ -819,11 +902,16 @@ impl ExecutionProfileEditorView {
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
         {
             CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
-                model.refresh_catalog(ctx);
+                model.ensure_catalog(ctx);
+                model.ensure_commands(ctx);
             });
             ctx.subscribe_to_model(&CompassSessionsModel::handle(ctx), |me, _, event, ctx| {
-                if matches!(event, CompassSessionsEvent::CatalogUpdated) {
-                    me.refresh_compass_model_dropdown(ctx);
+                match event {
+                    CompassSessionsEvent::CatalogUpdated => me.refresh_compass_model_dropdown(ctx),
+                    CompassSessionsEvent::CommandsUpdated => {
+                        me.refresh_compass_resource_dropdowns(ctx)
+                    }
+                    _ => {}
                 }
             });
         }
@@ -883,6 +971,26 @@ impl ExecutionProfileEditorView {
             .iter()
             .map(|_| Default::default())
             .collect();
+        self.compass_mcp_allowlist_mouse_state_handles = current_permissions
+            .compass_mcp_allowlist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        self.compass_mcp_denylist_mouse_state_handles = current_permissions
+            .compass_mcp_denylist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        self.compass_skill_allowlist_mouse_state_handles = current_permissions
+            .compass_skill_allowlist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
+        self.compass_skill_denylist_mouse_state_handles = current_permissions
+            .compass_skill_denylist
+            .iter()
+            .map(|_| Default::default())
+            .collect();
     }
 
     fn refresh_profile_state(&mut self, ctx: &mut ViewContext<Self>) {
@@ -900,8 +1008,9 @@ impl ExecutionProfileEditorView {
         let mcp_disabled = !ai_settings.is_mcp_permission_editable(ctx);
 
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        if FeatureFlag::CompassPiMigration.is_enabled() {
+        if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
             self.refresh_compass_model_dropdown(ctx);
+            self.refresh_compass_resource_dropdowns(ctx);
         } else {
             Self::refresh_filterable_model_dropdown(
                 &self.base_model_dropdown,
@@ -1211,6 +1320,103 @@ impl ExecutionProfileEditorView {
         });
     }
 
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn refresh_compass_resource_dropdowns(&self, ctx: &mut ViewContext<Self>) {
+        let profile = AIExecutionProfilesModel::as_ref(ctx)
+            .get_profile_by_id(self.profile_id, ctx)
+            .map(|profile| profile.data().clone())
+            .unwrap_or_default();
+        let (mut mcp_names, mut skills) = {
+            let compass = CompassSessionsModel::as_ref(ctx);
+            let mcp_names = compass
+                .mcp_servers()
+                .iter()
+                .map(|server| server.name.clone())
+                .filter(|name| {
+                    !profile.compass_mcp_allowlist.contains(name)
+                        && !profile.compass_mcp_denylist.contains(name)
+                })
+                .collect::<Vec<_>>();
+            let skills = compass
+                .commands()
+                .iter()
+                .filter(|command| command.source.eq_ignore_ascii_case("skill"))
+                .filter_map(|command| {
+                    command
+                        .location
+                        .as_ref()
+                        .map(|path| (path.clone(), command.name.clone()))
+                })
+                .filter(|(path, _)| {
+                    !profile.compass_skill_allowlist.contains(path)
+                        && !profile.compass_skill_denylist.contains(path)
+                })
+                .collect::<Vec<_>>();
+            (mcp_names, skills)
+        };
+        mcp_names.sort();
+        mcp_names.dedup();
+
+        let mcp_allow_items = mcp_names
+            .iter()
+            .cloned()
+            .map(|name| {
+                DropdownItem::new(
+                    name.clone(),
+                    ExecutionProfileEditorViewAction::AddToCompassMCPAllowlist { name },
+                )
+            })
+            .collect();
+        self.compass_mcp_allowlist_dropdown
+            .update(ctx, |dropdown, ctx| {
+                dropdown.set_items(mcp_allow_items, ctx)
+            });
+
+        let mcp_deny_items = mcp_names
+            .into_iter()
+            .map(|name| {
+                DropdownItem::new(
+                    name.clone(),
+                    ExecutionProfileEditorViewAction::AddToCompassMCPDenylist { name },
+                )
+            })
+            .collect();
+        self.compass_mcp_denylist_dropdown
+            .update(ctx, |dropdown, ctx| dropdown.set_items(mcp_deny_items, ctx));
+
+        skills.sort_by(|left, right| left.0.cmp(&right.0));
+        skills.dedup_by(|left, right| left.0 == right.0);
+
+        let skill_allow_items = skills
+            .iter()
+            .cloned()
+            .map(|(path, name)| {
+                DropdownItem::new(
+                    format!("{name} · {path}"),
+                    ExecutionProfileEditorViewAction::AddToCompassSkillAllowlist { path },
+                )
+            })
+            .collect();
+        self.compass_skill_allowlist_dropdown
+            .update(ctx, |dropdown, ctx| {
+                dropdown.set_items(skill_allow_items, ctx)
+            });
+
+        let skill_deny_items = skills
+            .into_iter()
+            .map(|(path, name)| {
+                DropdownItem::new(
+                    format!("{name} · {path}"),
+                    ExecutionProfileEditorViewAction::AddToCompassSkillDenylist { path },
+                )
+            })
+            .collect();
+        self.compass_skill_denylist_dropdown
+            .update(ctx, |dropdown, ctx| {
+                dropdown.set_items(skill_deny_items, ctx)
+            });
+    }
+
     fn refresh_coding_model_dropdown(
         menu: &ViewHandle<Dropdown<ExecutionProfileEditorViewAction>>,
         profile_coding_model: Option<LLMId>,
@@ -1407,27 +1613,15 @@ impl View for ExecutionProfileEditorView {
             &self.profile_name_editor,
             profile_data.is_default_profile,
         ));
-        if FeatureFlag::CompassPiMigration.is_enabled() {
-            column.add_child(
-                Container::new(
-                    Text::new(
-                        "Models, MCP, and web search are configured through Pi's dedicated Compass settings pages. Profile policies will become active when Pi tool approvals are wired to Atlas.",
-                        appearance.ui_font_family(),
-                        appearance.ui_font_body(),
-                    )
-                    .soft_wrap(true)
-                    .with_color(appearance.theme().disabled_ui_text_color().into())
-                    .finish(),
-                )
-                .with_background(appearance.theme().surface_1())
-                .with_uniform_padding(10.)
-                .with_margin_bottom(16.)
-                .finish(),
-            );
-        } else {
-            column.add_child(render_models_section(appearance, self));
-        }
+        column.add_child(render_models_section(appearance, self));
         column.add_child(render_permissions_section(
+            appearance,
+            self,
+            &profile_data,
+            app,
+        ));
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        column.add_child(render_compass_capabilities_section(
             appearance,
             self,
             &profile_data,
@@ -1628,6 +1822,46 @@ impl TypedActionView for ExecutionProfileEditorView {
                     profiles_model.remove_from_mcp_denylist(self.profile_id, id, ctx);
                 });
                 ctx.notify();
+            }
+            ExecutionProfileEditorViewAction::AddToCompassMCPAllowlist { name } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.add_to_compass_mcp_allowlist(self.profile_id, name.clone(), ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::RemoveFromCompassMCPAllowlist { name } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.remove_from_compass_mcp_allowlist(self.profile_id, name, ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::AddToCompassMCPDenylist { name } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.add_to_compass_mcp_denylist(self.profile_id, name.clone(), ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::RemoveFromCompassMCPDenylist { name } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.remove_from_compass_mcp_denylist(self.profile_id, name, ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::AddToCompassSkillAllowlist { path } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.add_to_compass_skill_allowlist(self.profile_id, path.clone(), ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::RemoveFromCompassSkillAllowlist { path } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.remove_from_compass_skill_allowlist(self.profile_id, path, ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::AddToCompassSkillDenylist { path } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.add_to_compass_skill_denylist(self.profile_id, path.clone(), ctx);
+                });
+            }
+            ExecutionProfileEditorViewAction::RemoveFromCompassSkillDenylist { path } => {
+                AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles, ctx| {
+                    profiles.remove_from_compass_skill_denylist(self.profile_id, path, ctx);
+                });
             }
             ExecutionProfileEditorViewAction::DeleteProfile => {
                 AIExecutionProfilesModel::handle(ctx).update(ctx, |profiles_model, ctx| {

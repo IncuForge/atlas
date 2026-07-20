@@ -1,6 +1,8 @@
 use serde_json::json;
 
-use super::{Command, ImageContent, RequestId, StreamingBehavior, ThinkingLevel, encode_command};
+use super::{
+    Command, ImageContent, QueueMode, RequestId, StreamingBehavior, ThinkingLevel, encode_command,
+};
 
 #[test]
 fn prompt_serializes_to_pi_wire_shape() {
@@ -46,5 +48,33 @@ fn model_and_thinking_commands_use_documented_field_names() {
     assert_eq!(
         serde_json::to_value(thinking).unwrap(),
         json!({"type": "set_thinking_level", "level": "xhigh"})
+    );
+}
+
+#[test]
+fn session_and_queue_commands_use_documented_field_names() {
+    assert_eq!(
+        serde_json::to_value(Command::SetFollowUpMode {
+            id: None,
+            mode: QueueMode::OneAtATime,
+        })
+        .unwrap(),
+        json!({"type": "set_follow_up_mode", "mode": "one-at-a-time"})
+    );
+    assert_eq!(
+        serde_json::to_value(Command::SwitchSession {
+            id: None,
+            session_path: "/tmp/session.jsonl".to_owned(),
+        })
+        .unwrap(),
+        json!({"type": "switch_session", "sessionPath": "/tmp/session.jsonl"})
+    );
+    assert_eq!(
+        serde_json::to_value(Command::ExportHtml {
+            id: None,
+            output_path: Some("/tmp/session.html".to_owned()),
+        })
+        .unwrap(),
+        json!({"type": "export_html", "outputPath": "/tmp/session.html"})
     );
 }

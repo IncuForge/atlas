@@ -1,4 +1,6 @@
 use crate::ai::execution_profiles::{AIExecutionProfile, ActionPermission};
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+use crate::compass::CompassSessionsModel;
 use crate::editor::EditorView;
 use crate::settings::AISettings;
 use crate::ui_components::icons::Icon;
@@ -223,7 +225,7 @@ pub fn render_models_section(
     view: &ExecutionProfileEditorView,
 ) -> Box<dyn Element> {
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-    if FeatureFlag::CompassPiMigration.is_enabled() {
+    if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
         return Container::new(
             Flex::column()
                 .with_child(render_separator(appearance))
@@ -315,6 +317,26 @@ pub fn render_permissions_section(
     let mut column = Flex::column().with_children([
         render_separator(appearance),
         render_section_label(&section_label, appearance),
+    ]);
+    if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
+        column.add_child(
+            Container::new(
+                Text::new(
+                    "These are Atlas terminal approval preferences. Pi does not currently expose equivalent per-tool approval policies through RPC; Pi-native capability filters are configured below.",
+                    appearance.ui_font_family(),
+                    11.,
+                )
+                .soft_wrap(true)
+                .with_color(appearance.theme().disabled_ui_text_color().into())
+                .finish(),
+            )
+            .with_background(appearance.theme().surface_1())
+            .with_uniform_padding(10.)
+            .with_margin_bottom(12.)
+            .finish(),
+        );
+    }
+    column.add_children([
         render_permission_row(
             appearance,
             Icon::Code2,
@@ -429,7 +451,7 @@ pub fn render_permissions_section(
             .clone(),
     ));
 
-    if !FeatureFlag::CompassPiMigration.is_enabled() {
+    if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
         let mcp_label = crate::t!("settings-exec-profile-editor-call-mcp-servers");
         column.add_child(render_permission_row(
             appearance,
@@ -469,7 +491,9 @@ pub fn render_permissions_section(
         }
     }
 
-    if !FeatureFlag::CompassPiMigration.is_enabled() && FeatureFlag::WebSearchUI.is_enabled() {
+    if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
+        && FeatureFlag::WebSearchUI.is_enabled()
+    {
         column.add_child(
             Container::new(render_web_search_toggle(appearance, view, profile_data))
                 .with_margin_top(16.)
@@ -480,6 +504,117 @@ pub fn render_permissions_section(
     Container::new(column.finish())
         .with_margin_bottom(24.)
         .finish()
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+pub fn render_compass_capabilities_section(
+    appearance: &Appearance,
+    view: &ExecutionProfileEditorView,
+    profile_data: &AIExecutionProfile,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let mut column = Flex::column()
+        .with_child(render_separator(appearance))
+        .with_child(render_section_label("PI CAPABILITIES", appearance))
+        .with_child(
+            Container::new(
+                Text::new(
+                    "Model changes apply when this profile becomes active. Web, MCP, and skill filters apply when a new Compass conversation starts.",
+                    appearance.ui_font_family(),
+                    11.,
+                )
+                .soft_wrap(true)
+                .with_color(appearance.theme().disabled_ui_text_color().into())
+                .finish(),
+            )
+            .with_background(appearance.theme().surface_1())
+            .with_uniform_padding(10.)
+            .with_margin_bottom(16.)
+            .finish(),
+        )
+        .with_child(render_web_search_toggle(appearance, view, profile_data))
+        .with_child(
+            Container::new(
+                Text::new(
+                    "Search provider routing uses Pi Search Hub's global configuration. Configure provider credentials and fallback order on the Web Search page.",
+                    appearance.ui_font_family(),
+                    11.,
+                )
+                .soft_wrap(true)
+                .with_color(appearance.theme().disabled_ui_text_color().into())
+                .finish(),
+            )
+            .with_margin_top(4.)
+            .with_margin_bottom(16.)
+            .finish(),
+        );
+
+    column.add_child(render_list_section(
+        "MCP allowlist",
+        "When this list is not empty, only these Pi MCP servers are exposed through pi-mcp-adapter direct tools. Newly added servers may need one /mcp reconnect. The blocklist still takes precedence.",
+        &profile_data.compass_mcp_allowlist,
+        &view.compass_mcp_allowlist_mouse_state_handles,
+        None,
+        Some(&view.compass_mcp_allowlist_dropdown),
+        |name| ExecutionProfileEditorViewAction::RemoveFromCompassMCPAllowlist { name },
+        |name| name.clone(),
+        appearance,
+        true,
+        Default::default(),
+    ));
+    column.add_child(render_list_section(
+        "MCP blocklist",
+        "These Pi MCP servers are not exposed to new conversations.",
+        &profile_data.compass_mcp_denylist,
+        &view.compass_mcp_denylist_mouse_state_handles,
+        None,
+        Some(&view.compass_mcp_denylist_dropdown),
+        |name| ExecutionProfileEditorViewAction::RemoveFromCompassMCPDenylist { name },
+        |name| name.clone(),
+        appearance,
+        true,
+        Default::default(),
+    ));
+    column.add_child(render_list_section(
+        "Skill allowlist",
+        "When this list is not empty, Pi starts with only these skills. The blocklist still takes precedence.",
+        &profile_data.compass_skill_allowlist,
+        &view.compass_skill_allowlist_mouse_state_handles,
+        None,
+        Some(&view.compass_skill_allowlist_dropdown),
+        |path| ExecutionProfileEditorViewAction::RemoveFromCompassSkillAllowlist { path },
+        |path| display_compass_skill(path, app),
+        appearance,
+        true,
+        Default::default(),
+    ));
+    column.add_child(render_list_section(
+        "Skill blocklist",
+        "These Pi skills are not loaded for new conversations.",
+        &profile_data.compass_skill_denylist,
+        &view.compass_skill_denylist_mouse_state_handles,
+        None,
+        Some(&view.compass_skill_denylist_dropdown),
+        |path| ExecutionProfileEditorViewAction::RemoveFromCompassSkillDenylist { path },
+        |path| display_compass_skill(path, app),
+        appearance,
+        true,
+        Default::default(),
+    ));
+
+    Container::new(column.finish())
+        .with_margin_bottom(24.)
+        .finish()
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+fn display_compass_skill(path: &str, app: &AppContext) -> String {
+    CompassSessionsModel::as_ref(app)
+        .commands()
+        .iter()
+        .find(|command| command.location.as_deref() == Some(path))
+        .map(|command| format!("{} · {path}", command.name))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 fn create_section_header(

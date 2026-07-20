@@ -200,6 +200,14 @@ pub struct AIExecutionProfile {
     pub mcp_allowlist: Vec<uuid::Uuid>,
     pub mcp_denylist: Vec<uuid::Uuid>,
 
+    /// Pi MCP server names allowed or blocked for new Compass conversations.
+    pub compass_mcp_allowlist: Vec<String>,
+    pub compass_mcp_denylist: Vec<String>,
+
+    /// Pi skill source paths allowed or blocked for new Compass conversations.
+    pub compass_skill_allowlist: Vec<String>,
+    pub compass_skill_denylist: Vec<String>,
+
     pub computer_use: ComputerUsePermission,
 
     pub base_model: Option<LLMId>,
@@ -243,6 +251,10 @@ impl Default for AIExecutionProfile {
             directory_allowlist: Vec::new(),
             mcp_allowlist: Vec::new(),
             mcp_denylist: Vec::new(),
+            compass_mcp_allowlist: Vec::new(),
+            compass_mcp_denylist: Vec::new(),
+            compass_skill_allowlist: Vec::new(),
+            compass_skill_denylist: Vec::new(),
             computer_use: ComputerUsePermission::Never,
             base_model: None,
             compass_provider: None,
@@ -300,6 +312,10 @@ impl AIExecutionProfile {
             directory_allowlist: Vec::new(),
             mcp_allowlist: Vec::new(),
             mcp_denylist: Vec::new(),
+            compass_mcp_allowlist: Vec::new(),
+            compass_mcp_denylist: Vec::new(),
+            compass_skill_allowlist: Vec::new(),
+            compass_skill_denylist: Vec::new(),
             computer_use: ComputerUsePermission::Never,
             base_model: None,
             compass_provider: None,
@@ -360,6 +376,10 @@ impl AIExecutionProfile {
             directory_allowlist: Vec::new(),
             mcp_allowlist: Vec::new(),
             mcp_denylist: Vec::new(),
+            compass_mcp_allowlist: Vec::new(),
+            compass_mcp_denylist: Vec::new(),
+            compass_skill_allowlist: Vec::new(),
+            compass_skill_denylist: Vec::new(),
             computer_use: computer_use_permission,
             base_model: None,
             compass_provider: None,

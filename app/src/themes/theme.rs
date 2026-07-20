@@ -50,8 +50,11 @@ pub enum ThemeKind {
     Adeberry,
     #[schemars(description = "Phenomenon")]
     Phenomenon,
-    #[schemars(description = "Greece")]
-    Greece,
+    #[serde(alias = "Greece")]
+    #[schemars(description = "Herakles")]
+    Herakles,
+    #[schemars(description = "Herakles Light")]
+    HeraklesLight,
     #[schemars(description = "Dark")]
     Dark,
     #[schemars(description = "Dracula")]
@@ -109,7 +112,7 @@ pub enum ThemeKind {
 
 impl Default for ThemeKind {
     fn default() -> Self {
-        Self::Greece
+        Self::Herakles
     }
 }
 
@@ -147,7 +150,8 @@ impl std::fmt::Display for ThemeKind {
             ThemeKind::WillowDream => "Willow Dream",
             ThemeKind::FancyDracula => "Fancy Dracula",
             ThemeKind::Phenomenon => "Phenomenon",
-            ThemeKind::Greece => "Greece",
+            ThemeKind::Herakles => "Herakles",
+            ThemeKind::HeraklesLight => "Herakles Light",
             ThemeKind::SolarFlare => "Solar Flare",
             ThemeKind::Adeberry => "Adeberry",
             ThemeKind::WezTermClassic => "WezTerm Classic",
@@ -313,39 +317,11 @@ pub struct WarpThemeConfig {
 
 impl WarpThemeConfig {
     pub fn new() -> Self {
-        // preload with built-in themes
+        // Atlas intentionally ships only the Herakles dark/light pair. Custom themes are loaded
+        // separately and legacy variants remain deserializable for existing settings.
         let theme_map: HashMap<ThemeKind, WarpTheme> = HashMap::from_iter([
-            (ThemeKind::SentReferralReward, sent_referral_reward()),
-            (
-                ThemeKind::ReceivedReferralReward,
-                received_referral_reward(),
-            ),
-            (ThemeKind::Dark, dark_theme()),
-            (ThemeKind::Light, light_theme()),
-            (ThemeKind::SolarizedDark, solarized_dark()),
-            (ThemeKind::SolarizedLight, solarized_light()),
-            (ThemeKind::Dracula, dracula()),
-            (ThemeKind::TokyoNight, tokyo_night()),
-            (ThemeKind::OneDark, one_dark()),
-            (ThemeKind::GruvboxDark, gruvbox_dark()),
-            (ThemeKind::GruvboxLight, gruvbox_light()),
-            (ThemeKind::JellyFish, jellyfish()),
-            (ThemeKind::Koi, koi()),
-            (ThemeKind::Leafy, leafy()),
-            (ThemeKind::Marble, marble()),
-            (ThemeKind::PinkCity, pink_city()),
-            (ThemeKind::Snowy, snowy()),
-            (ThemeKind::DarkCity, dark_city()),
-            (ThemeKind::RedRock, red_rock()),
-            (ThemeKind::CyberWave, cyber_wave()),
-            (ThemeKind::WillowDream, willow_dream()),
-            (ThemeKind::FancyDracula, fancy_dracula()),
-            (ThemeKind::Phenomenon, phenomenon()),
-            (ThemeKind::Greece, greece()),
-            (ThemeKind::SolarFlare, solar_flare()),
-            (ThemeKind::Adeberry, adeberry()),
-            (ThemeKind::WezTermClassic, wezterm_classic()),
-            (ThemeKind::VsCode2026Dark, vscode_2026_dark()),
+            (ThemeKind::Herakles, herakles()),
+            (ThemeKind::HeraklesLight, herakles_light()),
         ]);
         WarpThemeConfig { theme_map }
     }
@@ -363,7 +339,19 @@ impl WarpThemeConfig {
     }
 
     pub fn theme(&self, name: &ThemeKind) -> WarpTheme {
-        self.theme_map.get(name).cloned().unwrap_or_else(dark_theme)
+        self.theme_map
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| match name {
+                ThemeKind::Light
+                | ThemeKind::SolarizedLight
+                | ThemeKind::GruvboxLight
+                | ThemeKind::Marble
+                | ThemeKind::PinkCity
+                | ThemeKind::Snowy
+                | ThemeKind::ReceivedReferralReward => herakles_light(),
+                _ => herakles(),
+            })
     }
 }
 
@@ -410,8 +398,8 @@ impl RespectSystemTheme {
 impl Default for SelectedSystemThemes {
     fn default() -> Self {
         Self {
-            light: ThemeKind::Light,
-            dark: ThemeKind::Dark,
+            light: ThemeKind::HeraklesLight,
+            dark: ThemeKind::Herakles,
         }
     }
 }

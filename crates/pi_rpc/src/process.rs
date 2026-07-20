@@ -42,10 +42,15 @@ pub struct PiLaunchOptions {
     pub working_directory: Option<PathBuf>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub models: Vec<String>,
     pub session_name: Option<String>,
     pub session_file: Option<PathBuf>,
     pub session_directory: Option<PathBuf>,
     pub persist_session: bool,
+    pub excluded_tools: Vec<String>,
+    pub disable_skills: bool,
+    pub skills: Vec<PathBuf>,
+    pub environment: Vec<(OsString, OsString)>,
 }
 
 impl Default for PiLaunchOptions {
@@ -56,10 +61,15 @@ impl Default for PiLaunchOptions {
             working_directory: None,
             provider: None,
             model: None,
+            models: Vec::new(),
             session_name: None,
             session_file: None,
             session_directory: None,
             persist_session: true,
+            excluded_tools: Vec::new(),
+            disable_skills: false,
+            skills: Vec::new(),
+            environment: Vec::new(),
         }
     }
 }
@@ -69,6 +79,10 @@ impl PiLaunchOptions {
         let mut arguments = vec![OsString::from("--mode"), OsString::from("rpc")];
         push_option(&mut arguments, "--provider", self.provider.as_deref());
         push_option(&mut arguments, "--model", self.model.as_deref());
+        if !self.models.is_empty() {
+            arguments.push(OsString::from("--models"));
+            arguments.push(OsString::from(self.models.join(",")));
+        }
         push_option(&mut arguments, "--name", self.session_name.as_deref());
         if let Some(session_file) = &self.session_file {
             arguments.push(OsString::from("--session"));
@@ -80,6 +94,17 @@ impl PiLaunchOptions {
         if let Some(directory) = &self.session_directory {
             arguments.push(OsString::from("--session-dir"));
             arguments.push(directory.as_os_str().to_owned());
+        }
+        if !self.excluded_tools.is_empty() {
+            arguments.push(OsString::from("--exclude-tools"));
+            arguments.push(OsString::from(self.excluded_tools.join(",")));
+        }
+        if self.disable_skills {
+            arguments.push(OsString::from("--no-skills"));
+        }
+        for skill in &self.skills {
+            arguments.push(OsString::from("--skill"));
+            arguments.push(skill.as_os_str().to_owned());
         }
         arguments
     }
@@ -218,6 +243,9 @@ impl PiProcess {
             .kill_on_drop(true);
         if let Some(path) = &options.path_env {
             command.env("PATH", path);
+        }
+        for (key, value) in &options.environment {
+            command.env(key, value);
         }
         if let Some(directory) = &options.working_directory {
             command.current_dir(directory);

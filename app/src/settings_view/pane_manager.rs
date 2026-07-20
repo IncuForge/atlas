@@ -1,7 +1,7 @@
 use crate::pane_group::SettingsPane;
 use crate::{
-    PaneViewLocator,
     pane_group::{PaneContent, PaneId},
+    PaneViewLocator,
 };
 use std::collections::HashMap;
 use warpui::{Entity, EntityId, ModelContext, SingletonEntity, ViewHandle, WindowId};
@@ -32,6 +32,12 @@ impl SettingsPaneManager {
             .expect("Window should have corresponding settings view")
             .settings_view
             .clone()
+    }
+
+    pub fn find_settings_view(&self, window_id: WindowId) -> Option<ViewHandle<SettingsView>> {
+        self.panes
+            .get(&window_id)
+            .map(|data| data.settings_view.clone())
     }
 
     pub fn register_view(&mut self, window_id: WindowId, view: ViewHandle<SettingsView>) {

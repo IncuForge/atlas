@@ -583,10 +583,7 @@ impl OnboardingStateModel {
                 OnboardingStep::Intention => Some(OnboardingStep::Intro),
                 OnboardingStep::Customize => Some(OnboardingStep::Intention),
                 OnboardingStep::Agent => Some(OnboardingStep::Customize),
-                OnboardingStep::ThirdParty => match self.intention {
-                    OnboardingIntention::Terminal => Some(OnboardingStep::Customize),
-                    OnboardingIntention::AgentDrivenDevelopment => Some(OnboardingStep::Agent),
-                },
+                OnboardingStep::ThirdParty => Some(OnboardingStep::Customize),
                 OnboardingStep::Project => Some(OnboardingStep::ThirdParty),
                 OnboardingStep::ThemePicker => Some(OnboardingStep::ThirdParty),
             }
@@ -598,7 +595,7 @@ impl OnboardingStateModel {
                 OnboardingStep::Customize => None,
                 OnboardingStep::ThirdParty => None,
                 OnboardingStep::Agent => Some(OnboardingStep::Intention),
-                OnboardingStep::Project => Some(OnboardingStep::Agent),
+                OnboardingStep::Project => Some(OnboardingStep::Intention),
             }
         };
 
@@ -625,12 +622,7 @@ impl OnboardingStateModel {
             match self.step {
                 OnboardingStep::Intro => self.set_step(OnboardingStep::Intention, ctx),
                 OnboardingStep::Intention => self.set_step(OnboardingStep::Customize, ctx),
-                OnboardingStep::Customize => match self.intention {
-                    OnboardingIntention::Terminal => self.set_step(OnboardingStep::ThirdParty, ctx),
-                    OnboardingIntention::AgentDrivenDevelopment => {
-                        self.set_step(OnboardingStep::Agent, ctx)
-                    }
-                },
+                OnboardingStep::Customize => self.set_step(OnboardingStep::ThirdParty, ctx),
                 OnboardingStep::Agent => self.set_step(OnboardingStep::ThirdParty, ctx),
                 OnboardingStep::ThirdParty => self.set_step(OnboardingStep::ThemePicker, ctx),
                 OnboardingStep::Project => self.set_step(OnboardingStep::ThemePicker, ctx),
@@ -640,7 +632,7 @@ impl OnboardingStateModel {
             match self.step {
                 OnboardingStep::Intro => self.set_step(OnboardingStep::ThemePicker, ctx),
                 OnboardingStep::ThemePicker => self.set_step(OnboardingStep::Intention, ctx),
-                OnboardingStep::Intention => self.set_step(OnboardingStep::Agent, ctx),
+                OnboardingStep::Intention => self.set_step(OnboardingStep::Project, ctx),
                 OnboardingStep::Customize => {}
                 OnboardingStep::ThirdParty => {}
                 OnboardingStep::Agent => self.set_step(OnboardingStep::Project, ctx),

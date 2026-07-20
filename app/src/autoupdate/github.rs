@@ -62,6 +62,27 @@ impl GithubRelease {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::GithubAsset;
+
+    #[test]
+    fn accepts_only_valid_sha256_digests() {
+        let mut asset = GithubAsset {
+            name: "Atlas-arm64.dmg".to_owned(),
+            browser_download_url: "https://example.invalid/Atlas-arm64.dmg".to_owned(),
+            size: 1,
+            digest: Some(format!("sha256:{}", "a".repeat(64))),
+        };
+        assert_eq!(asset.sha256_hex(), Some("a".repeat(64)));
+
+        asset.digest = Some("sha512:abcd".to_owned());
+        assert_eq!(asset.sha256_hex(), None);
+        asset.digest = None;
+        assert_eq!(asset.sha256_hex(), None);
+    }
+}
+
 lazy_static! {
     /// 最近一次 fetch 到的 release。fetch_version 写入,download_update 读取。
     /// 这样 download 阶段不必再次请求 GitHub API,也避免 race(两次请求间 release 翻新)。

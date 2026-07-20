@@ -7,7 +7,6 @@ use futures::channel::oneshot;
 use futures_util::StreamExt;
 use uuid::Uuid;
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-use warp_core::features::FeatureFlag;
 use warp_multi_agent_api::response_event;
 use warpui::{Entity, ModelContext};
 
@@ -73,6 +72,8 @@ struct CompassDispatch {
     needs_create_task: bool,
     user_query: String,
     working_directory: std::path::PathBuf,
+    profile_policy: api::CompassProfilePolicy,
+    web_search_enabled: bool,
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
@@ -81,9 +82,6 @@ fn compass_dispatch_info(
     ai_identifiers: &AIIdentifiers,
     ctx: &warpui::AppContext,
 ) -> Option<CompassDispatch> {
-    if !FeatureFlag::CompassPiMigration.is_enabled() {
-        return None;
-    }
     let conversation_id = *ai_identifiers.client_conversation_id.as_ref()?;
     let conversation = BlocklistAIHistoryModel::as_ref(ctx).conversation(&conversation_id)?;
     let root_task_id = conversation.get_root_task_id().to_string();
@@ -105,25 +103,17 @@ fn compass_dispatch_info(
         needs_create_task: conversation.compute_active_tasks().is_empty(),
         user_query,
         working_directory,
+        profile_policy: params.compass_profile_policy.clone(),
+        web_search_enabled: params.web_search_enabled,
     })
 }
 
 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
 fn compass_prompt(inputs: &[AIAgentInput]) -> Option<String> {
-    inputs
-        .iter()
-        .find_map(|input| match input {
-            AIAgentInput::UserQuery { query, .. } => Some(query.clone()),
-            _ => None,
-        })
-        .or_else(|| {
-            inputs
-                .iter()
-                .any(|input| matches!(input, AIAgentInput::ResumeConversation { .. }))
-                .then(|| {
-                    "Continue from where you stopped without repeating completed work.".to_owned()
-                })
-        })
+    inputs.iter().find_map(|input| match input {
+        AIAgentInput::UserQuery { query, .. } => Some(query.clone()),
+        _ => None,
+    })
 }
 
 /// 标题生成专用的 BYOP 配置(可能与主 base 模型同 provider 也可能不同)。
@@ -328,18 +318,20 @@ impl ResponseStream {
         let start_time = Local::now();
 
         let request_id = Uuid::new_v4();
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let params_clone = params.clone();
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
         let compass_dispatch = compass_dispatch_info(&params, &ai_identifiers, ctx);
-        // BYOP 路径: 若选中的 base model 是用户自定义 provider 编码的 LLMId,
-        // 则在 spawn 前从 ctx 中取出 (provider, api_key, model_id, root_task_id),
-        // 走自定义 chat completions。否则走 warp 自家 multi-agent 端点(原有路径)。
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let byop_dispatch = byop_dispatch_info(&params, &ai_identifiers, ctx);
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let pending_title_generation = None;
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let pending_title_generation = byop_dispatch
             .as_ref()
             .and_then(|byop| pending_title_generation_from_byop(&params, byop));
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        let compass_started = if FeatureFlag::CompassPiMigration.is_enabled() {
+        {
             let result = if let Some(compass) = compass_dispatch {
                 crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
                     let response_start = crate::compass::CompassResponseStart {
@@ -355,6 +347,8 @@ impl ResponseStream {
                             &compass.working_directory,
                             response_start,
                             compass.user_query,
+                            &compass.profile_policy,
+                            compass.web_search_enabled,
                             cancellation_rx
                                 .take()
                                 .expect("Compass cancellation receiver is available"),
@@ -365,21 +359,16 @@ impl ResponseStream {
             } else {
                 let _ = cancellation_rx.take();
                 Err(ConvertToAPITypeError::Other(anyhow!(
-                    "Compass currently accepts direct user prompts only"
+                    "Pi does not expose prompt-free response resumption over JSON-RPC; send a follow-up prompt instead"
                 )))
             };
             let _ = ctx.spawn(async move { result }, move |me, stream, ctx| {
                 me.handle_response_stream_result(request_id, stream, ctx);
             });
-            true
-        } else {
-            false
-        };
+        }
 
         #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
-        let compass_started = false;
-
-        if !compass_started {
+        {
             let cancellation_rx = cancellation_rx
                 .take()
                 .expect("BYOP cancellation receiver is available");
@@ -494,10 +483,11 @@ impl ResponseStream {
         let params = self.params.clone();
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
         let compass_dispatch = compass_dispatch_info(&params, &self.ai_identifiers, ctx);
+        #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
         let byop_dispatch = byop_dispatch_info(&params, &self.ai_identifiers, ctx);
 
         #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-        let compass_started = if FeatureFlag::CompassPiMigration.is_enabled() {
+        {
             let result = if let Some(compass) = compass_dispatch {
                 crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
                     let response_start = crate::compass::CompassResponseStart {
@@ -513,6 +503,8 @@ impl ResponseStream {
                             &compass.working_directory,
                             response_start,
                             compass.user_query,
+                            &compass.profile_policy,
+                            compass.web_search_enabled,
                             cancellation_rx
                                 .take()
                                 .expect("Compass retry cancellation receiver is available"),
@@ -523,21 +515,16 @@ impl ResponseStream {
             } else {
                 let _ = cancellation_rx.take();
                 Err(ConvertToAPITypeError::Other(anyhow!(
-                    "Compass currently accepts direct user prompts only"
+                    "Pi does not expose prompt-free response resumption over JSON-RPC; send a follow-up prompt instead"
                 )))
             };
             let _ = ctx.spawn(async move { result }, move |me, stream, ctx| {
                 me.handle_response_stream_result(request_id, stream, ctx);
             });
-            true
-        } else {
-            false
-        };
+        }
 
         #[cfg(not(all(not(target_family = "wasm"), feature = "compass_pi")))]
-        let compass_started = false;
-
-        if !compass_started {
+        {
             let cancellation_rx = cancellation_rx
                 .take()
                 .expect("BYOP retry cancellation receiver is available");
@@ -813,15 +800,12 @@ mod compass_tests {
     use super::*;
 
     #[test]
-    fn resume_input_becomes_a_direct_pi_continuation_prompt() {
+    fn resume_input_does_not_inject_an_atlas_prompt() {
         let inputs = vec![AIAgentInput::ResumeConversation {
             context: Arc::from([]),
         }];
 
-        assert_eq!(
-            compass_prompt(&inputs).as_deref(),
-            Some("Continue from where you stopped without repeating completed work.")
-        );
+        assert_eq!(compass_prompt(&inputs), None);
     }
 }
 

@@ -37,7 +37,7 @@ impl TerminalView {
 
         use crate::{
             terminal::{
-                BlockPadding, event_listener::ChannelEventListener, model::block::BlockSize,
+                event_listener::ChannelEventListener, model::block::BlockSize, BlockPadding,
             },
             themes::default_themes::dark_theme,
         };

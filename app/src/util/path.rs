@@ -73,8 +73,7 @@ fn executable_candidates(path_dir: &Path, command: &str) -> Vec<std::path::PathB
         if candidate.extension().is_some() {
             return vec![candidate];
         }
-        let extensions = env::var_os("PATHEXT")
-            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        let extensions = env::var_os("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
         std::iter::once(candidate.clone())
             .chain(
                 extensions

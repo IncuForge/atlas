@@ -123,12 +123,17 @@ pub fn derive_settings_value(input: TokenStream) -> TokenStream {
                 let variant_ident = &variant.ident;
                 let cfg_attrs = get_cfg_attrs(&variant.attrs);
                 let file_name = file_variant_name(variant_ident, &variant.attrs, container_rename_all.as_deref());
+                let aliases = get_serde_aliases(&variant.attrs)
+                    .into_iter()
+                    .map(|alias| alias.to_case(Case::Snake))
+                    .collect::<Vec<_>>();
 
                 match &variant.fields {
                     Fields::Unit => {
                         quote! {
                             #(#cfg_attrs)*
-                            serde_json::Value::String(s) if s == #file_name => {
+                            serde_json::Value::String(s)
+                                if s == #file_name #(|| s == #aliases)* => {
                                 Some(#name::#variant_ident)
                             }
                         }
@@ -424,6 +429,33 @@ fn get_serde_rename(attrs: &[syn::Attribute]) -> Option<String> {
         }
     }
     None
+}
+
+/// Reads every `#[serde(alias = "...")]` from field/variant attributes.
+fn get_serde_aliases(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for attr in attrs {
+        if !attr.path().is_ident("serde") {
+            continue;
+        }
+        if let Ok(nested) = attr
+            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+        {
+            for meta in &nested {
+                if let Meta::NameValue(MetaNameValue {
+                    path,
+                    value: syn::Expr::Lit(expr_lit),
+                    ..
+                }) = meta
+                    && path.is_ident("alias")
+                    && let Lit::Str(s) = &expr_lit.lit
+                {
+                    aliases.push(s.value());
+                }
+            }
+        }
+    }
+    aliases
 }
 
 /// Reads `#[serde(rename_all = "...")]` from container attributes.

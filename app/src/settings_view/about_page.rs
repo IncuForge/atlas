@@ -3,13 +3,14 @@ use super::{
         render_body_item, MatchData, PageType, SettingsPageEvent, SettingsPageMeta,
         SettingsPageViewHandle, SettingsWidget,
     },
-    LocalOnlyIconState, SettingsAction, SettingsSection, ToggleState,
+    LocalOnlyIconState, SettingsSection, ToggleState,
 };
 use crate::{
     appearance::Appearance,
     autoupdate::{self, github, AutoupdateStage, AutoupdateState},
     channel::ChannelState,
     report_if_error,
+    root_view::RootViewAction,
     settings::AutoupdateSettings,
     workspace::WorkspaceAction,
 };
@@ -84,9 +85,7 @@ impl TypedActionView for AboutPageView {
                 ctx.notify();
             }
             AboutPageAction::StartCompassSetup => {
-                ctx.dispatch_typed_action(&SettingsAction::SelectAndRefresh(
-                    SettingsSection::AgentProviders,
-                ));
+                ctx.dispatch_typed_action(&RootViewAction::OpenAtlasOnboarding);
             }
             AboutPageAction::CheckForUpdate => {
                 AutoupdateState::handle(ctx).update(ctx, |state, ctx| {
@@ -315,9 +314,9 @@ impl SettingsWidget for AboutPageWidget {
                 ConstrainedBox::new(
                     SvgIcon::new(icon_path, appearance.theme().foreground()).finish(),
                 )
-                    .with_width(18.)
-                    .with_height(18.)
-                    .finish()
+                .with_width(18.)
+                .with_height(18.)
+                .finish()
             };
             let mut row = Container::new(
                 Flex::row()
@@ -388,7 +387,7 @@ impl SettingsWidget for AboutPageWidget {
         content.add_child(
             ui_builder
                 .link(
-                    "Start Compass setup".to_owned(),
+                    "Run Compass setup again".to_owned(),
                     None,
                     Some(Box::new(|ctx| {
                         ctx.dispatch_typed_action(AboutPageAction::StartCompassSetup);

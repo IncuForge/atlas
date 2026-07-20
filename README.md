@@ -19,9 +19,11 @@ We would love for Atlas to support more languages just like our base that is Zap
 ## What Atlas provides
 
 - A fast, local-first terminal workspace with tabs, panes, SSH, and SFTP.
-- **Compass**, a Pi-powered agent workspace with streaming output, slash commands, question-command support, and session restore.
+- **Compass**, a Pi-powered agent workspace with streaming output, all 22 documented Pi built-in slash commands, live extension commands, question-command support, and session restore.
 - Pi-backed context-window reporting: Compass's context-usage indicator reads Pi's current session statistics and resets correctly after compaction.
+- Pi-native follow-up queues and session-tree controls, including live compaction state, branch inspection, cloning, and forking from a selected Pi message.
 - A graphical Pi provider view: provider catalogues, model selection, configured credentials, endpoint overrides, and subscription-aware sign-in guidance.
+- Named Model Sets that apply ordered Pi scoped-model lists and per-model thinking defaults to new Compass conversations.
 - Pi-native settings for sessions, extensions, skills, MCP packages, web-search packages, and the live Pi package marketplace.
 - **Snippets**, a global Markdown scratchpad that opens beside the Tools panel, autosaves in Atlas storage, and supports adding selected text to agent context.
 - No Zap/Warp bundled skills ship with Atlas; install and manage agent capabilities through Pi packages and extensions instead.

@@ -418,7 +418,7 @@ impl CustomizeUISlide {
     fn render_bottom_nav(
         &self,
         appearance: &Appearance,
-        intention: OnboardingIntention,
+        _intention: OnboardingIntention,
     ) -> Box<dyn Element> {
         let back_button = self.back_button.render(
             appearance,
@@ -450,8 +450,7 @@ impl CustomizeUISlide {
             },
         );
 
-        let is_terminal = matches!(intention, OnboardingIntention::Terminal);
-        let (step_index, step_count) = if is_terminal { (1, 4) } else { (1, 5) };
+        let (step_index, step_count) = (1, 4);
         bottom_nav::onboarding_bottom_nav(
             appearance,
             step_index,

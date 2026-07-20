@@ -1,9 +1,11 @@
+#[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+use crate::ai::agent::conversation::AIConversationId;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::aws_credentials::refresh_aws_credentials;
-use crate::ai::blocklist::BlocklistAIPermissions;
 use crate::ai::blocklist::agent_view::agent_input_footer::editor::{
     AgentToolbarEditorMode, AgentToolbarInlineEditor,
 };
+use crate::ai::blocklist::BlocklistAIPermissions;
 use crate::ai::execution_profiles::model_menu_items::available_model_menu_items;
 use crate::ai::execution_profiles::profiles::{
     AIExecutionProfilesModel, AIExecutionProfilesModelEvent, ClientProfileId,
@@ -12,10 +14,10 @@ use crate::ai::execution_profiles::{AIExecutionProfile, ActionPermission, WriteT
 use crate::ai::llms::{LLMContextWindow, LLMId, LLMPreferences, LLMPreferencesEvent};
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::paths::host_native_absolute_path;
+use crate::cloud_object::model::persistence::{ObjectStoreEvent, ObjectStoreModel};
 use crate::cloud_object::GenericStringObjectFormat::Json;
 use crate::cloud_object::JsonObjectType;
 use crate::cloud_object::ObjectType;
-use crate::cloud_object::model::persistence::{ObjectStoreEvent, ObjectStoreModel};
 
 use crate::editor::{EditorOptions, InteractionState, SingleLineEditorOptions, TextColors};
 use crate::settings::InputSettings;
@@ -29,12 +31,12 @@ use crate::settings::{
     ShouldRenderUseAgentToolbarForUserCommands, ShowAgentTips, ShowAgentZeroStateHints,
     ShowConversationHistory, ShowHintText, ThinkingDisplayMode, VoiceInputEnabled,
 };
-use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent::{CLIAgentInstallEvent, CLIAgentInstallModel};
 use crate::terminal::session_settings::{SessionSettings, SessionSettingsChangedEvent};
+use crate::terminal::CLIAgent;
 use crate::view_components::{
-    FilterableDropdown, SubmittableTextInput, SubmittableTextInputEvent,
     action_button::{ActionButton, ButtonSize, SecondaryTheme},
+    FilterableDropdown, SubmittableTextInput, SubmittableTextInputEvent,
 };
 use crate::workspaces::user_workspaces::UserWorkspacesEvent;
 use ::ai::api_keys::ApiKeyManager;
@@ -58,8 +60,6 @@ use warpui::platform::Cursor;
 use warpui::text_layout::TextAlignment;
 use warpui::ui_components::slider::SliderStateHandle;
 use warpui::{
-    Action, AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext,
-    ViewHandle,
     elements::{
         Container, Flex, FormattedTextElement, HighlightedHyperlink, HyperlinkUrl, ParentElement,
     },
@@ -67,6 +67,8 @@ use warpui::{
         components::{Coords, UiComponent, UiComponentStyles},
         switch::SwitchStateHandle,
     },
+    Action, AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext,
+    ViewHandle,
 };
 
 use super::agent_providers_widget::AgentProvidersWidget;
@@ -80,15 +82,16 @@ use super::compass_providers_widget::CompassProvidersWidget;
 use super::execution_profile_view::{ExecutionProfileView, ExecutionProfileViewEvent};
 use super::settings_page::{render_custom_size_header, render_settings_info_banner};
 use super::{
-    SettingActionPairContexts, SettingActionPairDescriptions, SettingsAction, SettingsSection,
-    ToggleSettingActionPair, flags,
+    flags,
     settings_page::{
-        HEADER_PADDING, InputListItem, LocalOnlyIconState, MatchData, PageType, SettingsPageMeta,
-        SettingsPageViewHandle, SettingsWidget, TOGGLE_BUTTON_RIGHT_PADDING, ToggleState,
         build_sub_header, build_toggle_element, render_body_item_label,
         render_body_item_label_with_icon, render_dropdown_item, render_dropdown_item_label,
-        render_full_pane_width_ai_button, render_input_list, render_separator,
+        render_full_pane_width_ai_button, render_input_list, render_separator, InputListItem,
+        LocalOnlyIconState, MatchData, PageType, SettingsPageMeta, SettingsPageViewHandle,
+        SettingsWidget, ToggleState, HEADER_PADDING, TOGGLE_BUTTON_RIGHT_PADDING,
     },
+    SettingActionPairContexts, SettingActionPairDescriptions, SettingsAction, SettingsSection,
+    ToggleSettingActionPair,
 };
 
 /// Identifies which subpage of the AI settings the user is viewing.
@@ -99,6 +102,7 @@ pub enum AISubpage {
     WarpAgent,
     /// Agent profiles and permissions.
     Profiles,
+    ModelSets,
     /// 自定义 AI 提供商(BYOP) 配置子页。
     Providers,
     Sessions,
@@ -117,6 +121,7 @@ impl AISubpage {
         match section {
             SettingsSection::WarpAgent => Some(Self::WarpAgent),
             SettingsSection::AgentProfiles => Some(Self::Profiles),
+            SettingsSection::AgentModelSets => Some(Self::ModelSets),
             SettingsSection::AgentProviders => Some(Self::Providers),
             SettingsSection::AgentSessions => Some(Self::Sessions),
             SettingsSection::AgentPackages => Some(Self::Packages),
@@ -137,7 +142,6 @@ use crate::server::telemetry::{
 };
 use crate::ui_components::icons::Icon;
 use crate::view_components::dropdown::DropdownAction;
-use crate::{TelemetryEvent, UserWorkspaces};
 use crate::{
     appearance::Appearance,
     editor::Event as EditorEvent,
@@ -148,6 +152,7 @@ use crate::{
     view_components::{Dropdown, DropdownItem},
 };
 use crate::{report_error, report_if_error, send_telemetry_from_ctx};
+use crate::{TelemetryEvent, UserWorkspaces};
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -168,116 +173,98 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     builder: fn(SettingsAction) -> T,
 ) {
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-active-ai"),
-                builder(SettingsAction::AI(AISettingsPageAction::ToggleActiveAI)),
-                &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
-                flags::IS_ACTIVE_AI_ENABLED,
-            )
-            .with_group(bindings::BindingGroup::WarpAi),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-active-ai"),
+            builder(SettingsAction::AI(AISettingsPageAction::ToggleActiveAI)),
+            &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
+            flags::IS_ACTIVE_AI_ENABLED,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)],
         app,
     );
 
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &if FeatureFlag::AgentView.is_enabled() {
-                    crate::t!("toggle-suffix-ai-input-autodetect-agent")
-                } else {
-                    crate::t!("toggle-suffix-ai-input-autodetect-nld")
-                },
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleAIInputAutoDetection,
-                )),
-                &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
-                flags::AI_INPUT_AUTODETECTION_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| FeatureFlag::AgentMode.is_enabled()),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &if FeatureFlag::AgentView.is_enabled() {
+                crate::t!("toggle-suffix-ai-input-autodetect-agent")
+            } else {
+                crate::t!("toggle-suffix-ai-input-autodetect-nld")
+            },
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleAIInputAutoDetection,
+            )),
+            &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
+            flags::AI_INPUT_AUTODETECTION_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)
+        .with_enabled(|| FeatureFlag::AgentMode.is_enabled())],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-nld-in-terminal"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleNLDInTerminal,
-                )),
-                &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
-                flags::NLD_IN_TERMINAL_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| FeatureFlag::AgentView.is_enabled()),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-nld-in-terminal"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleNLDInTerminal,
+            )),
+            &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
+            flags::NLD_IN_TERMINAL_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)
+        .with_enabled(|| FeatureFlag::AgentView.is_enabled())],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-next-command"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleIntelligentAutosuggestions,
-                )),
-                &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
-                flags::INTELLIGENT_AUTOSUGGESTIONS_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-next-command"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleIntelligentAutosuggestions,
+            )),
+            &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
+            flags::INTELLIGENT_AUTOSUGGESTIONS_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-prompt-suggestions"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::TogglePromptSuggestions,
-                )),
-                &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
-                flags::PROMPT_SUGGESTIONS_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-prompt-suggestions"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::TogglePromptSuggestions,
+            )),
+            &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
+            flags::PROMPT_SUGGESTIONS_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-code-suggestions"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleCodeSuggestions,
-                )),
-                &(context.clone()
-                    & id!(flags::IS_ACTIVE_AI_ENABLED)
-                    & id!(flags::PROMPT_SUGGESTIONS_FLAG)),
-                flags::CODE_SUGGESTIONS_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-code-suggestions"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleCodeSuggestions,
+            )),
+            &(context.clone()
+                & id!(flags::IS_ACTIVE_AI_ENABLED)
+                & id!(flags::PROMPT_SUGGESTIONS_FLAG)),
+            flags::CODE_SUGGESTIONS_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::custom(
-                SettingActionPairDescriptions::new("Show agent tips", "Hide agent tips"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleShowAgentTips,
-                )),
-                SettingActionPairContexts::new(
-                    context.clone()
-                        & id!(flags::IS_ANY_AI_ENABLED)
-                        & !id!(flags::SHOW_AGENT_TIPS_FLAG),
-                    context.clone()
-                        & id!(flags::IS_ANY_AI_ENABLED)
-                        & id!(flags::SHOW_AGENT_TIPS_FLAG),
-                ),
-                None,
-            )
-            .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| FeatureFlag::AgentTips.is_enabled()),
-        ],
+        vec![ToggleSettingActionPair::custom(
+            SettingActionPairDescriptions::new("Show agent tips", "Hide agent tips"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleShowAgentTips,
+            )),
+            SettingActionPairContexts::new(
+                context.clone() & id!(flags::IS_ANY_AI_ENABLED) & !id!(flags::SHOW_AGENT_TIPS_FLAG),
+                context.clone() & id!(flags::IS_ANY_AI_ENABLED) & id!(flags::SHOW_AGENT_TIPS_FLAG),
+            ),
+            None,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)
+        .with_enabled(|| FeatureFlag::AgentTips.is_enabled())],
         app,
     );
     {
@@ -307,55 +294,47 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         app.register_fixed_bindings(mode_bindings);
     }
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-nl-autosuggestions"),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleNaturalLanguageAutosuggestions,
-                )),
-                &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
-                flags::NATURAL_LANGUAGE_AUTOSUGGESTIONS_FLAG,
-            )
-            .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| FeatureFlag::PredictAMQueries.is_enabled()),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-nl-autosuggestions"),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleNaturalLanguageAutosuggestions,
+            )),
+            &(context.clone() & id!(flags::IS_ACTIVE_AI_ENABLED)),
+            flags::NATURAL_LANGUAGE_AUTOSUGGESTIONS_FLAG,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)
+        .with_enabled(|| FeatureFlag::PredictAMQueries.is_enabled())],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::new(
-                &crate::t!("toggle-suffix-voice-input"),
-                builder(SettingsAction::AI(AISettingsPageAction::ToggleVoiceInput)),
-                &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
-                flags::IS_VOICE_INPUT_ENABLED,
-            )
-            .with_group(bindings::BindingGroup::WarpAi)
-            .with_enabled(|| cfg!(feature = "voice_input")),
-        ],
+        vec![ToggleSettingActionPair::new(
+            &crate::t!("toggle-suffix-voice-input"),
+            builder(SettingsAction::AI(AISettingsPageAction::ToggleVoiceInput)),
+            &(context.clone() & id!(flags::IS_ANY_AI_ENABLED)),
+            flags::IS_VOICE_INPUT_ENABLED,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)
+        .with_enabled(|| cfg!(feature = "voice_input"))],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![
-            ToggleSettingActionPair::custom(
-                SettingActionPairDescriptions::new(
-                    "Show \"Use Agent\" footer",
-                    "Hide \"Use Agent\" footer",
-                ),
-                builder(SettingsAction::AI(
-                    AISettingsPageAction::ToggleUseAgentToolbar,
-                )),
-                SettingActionPairContexts::new(
-                    context.clone()
-                        & id!(flags::IS_ANY_AI_ENABLED)
-                        & !id!(flags::USE_AGENT_FOOTER_FLAG),
-                    context.clone()
-                        & id!(flags::IS_ANY_AI_ENABLED)
-                        & id!(flags::USE_AGENT_FOOTER_FLAG),
-                ),
-                None,
-            )
-            .with_group(bindings::BindingGroup::WarpAi),
-        ],
+        vec![ToggleSettingActionPair::custom(
+            SettingActionPairDescriptions::new(
+                "Show \"Use Agent\" footer",
+                "Hide \"Use Agent\" footer",
+            ),
+            builder(SettingsAction::AI(
+                AISettingsPageAction::ToggleUseAgentToolbar,
+            )),
+            SettingActionPairContexts::new(
+                context.clone()
+                    & id!(flags::IS_ANY_AI_ENABLED)
+                    & !id!(flags::USE_AGENT_FOOTER_FLAG),
+                context.clone() & id!(flags::IS_ANY_AI_ENABLED) & id!(flags::USE_AGENT_FOOTER_FLAG),
+            ),
+            None,
+        )
+        .with_group(bindings::BindingGroup::WarpAi)],
         app,
     );
 }
@@ -378,6 +357,8 @@ pub struct AISettingsPageView {
     command_execution_denylist_editor: ViewHandle<SubmittableTextInput>,
     command_execution_denylist_mouse_state_handles: Vec<MouseStateHandle>,
     cli_agent_footer_command_editor: ViewHandle<SubmittableTextInput>,
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    model_set_name_editor: ViewHandle<SubmittableTextInput>,
     cli_agent_footer_command_mouse_state_handles: Vec<MouseStateHandle>,
     cli_agent_footer_command_agent_dropdowns: Vec<ViewHandle<Dropdown<AISettingsPageAction>>>,
     agent_toolbar_inline_editor: ViewHandle<AgentToolbarInlineEditor>,
@@ -747,6 +728,22 @@ impl AISettingsPageView {
                 SubmittableTextInputEvent::Escape => ctx.emit(AISettingsPageEvent::FocusModal),
             },
         );
+
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        let model_set_name_editor = ctx.add_typed_action_view(|ctx| {
+            let mut input =
+                SubmittableTextInput::new(ctx).validate_on_submit(|name| !name.trim().is_empty());
+            input.set_placeholder_text("Name a new model set and press Enter", ctx);
+            input
+        });
+        #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+        ctx.subscribe_to_view(&model_set_name_editor, |_, _, event, ctx| {
+            if let SubmittableTextInputEvent::Submit(name) = event {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.create_model_set(name.clone(), ctx);
+                });
+            }
+        });
 
         let request_usage_model = AIRequestUsageModel::handle(ctx);
         ctx.subscribe_to_model(&request_usage_model, |_, _, _, ctx| {
@@ -1409,6 +1406,8 @@ impl AISettingsPageView {
             command_execution_allowlist_mouse_state_handles,
             command_execution_denylist_mouse_state_handles,
             cli_agent_footer_command_editor,
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            model_set_name_editor,
             cli_agent_footer_command_mouse_state_handles,
             cli_agent_footer_command_agent_dropdowns: Self::create_cli_agent_dropdowns(ctx),
             agent_toolbar_inline_editor,
@@ -1443,6 +1442,11 @@ impl AISettingsPageView {
             profile_views,
             add_profile_button,
         }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    pub(super) fn model_set_name_editor(&self) -> &ViewHandle<SubmittableTextInput> {
+        &self.model_set_name_editor
     }
 
     fn update_voice_input_dropdown_enablement(&mut self, ctx: &mut ViewContext<Self>) {
@@ -1530,7 +1534,7 @@ impl AISettingsPageView {
                 widgets.push(Box::new(CLIAgentWidget::default()));
                 widgets.push(Box::new(AwsBedrockWidget::new(ctx)));
                 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-                if FeatureFlag::CompassPiMigration.is_enabled() {
+                if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                     widgets.push(Box::new(CompassProvidersWidget::new(ctx)));
                 } else {
                     widgets.push(Box::new(AgentProvidersWidget::new(ctx)));
@@ -1572,9 +1576,9 @@ impl AISettingsPageView {
             }
             Some(AISubpage::Providers) => {
                 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
-                if FeatureFlag::CompassPiMigration.is_enabled() {
+                if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                     crate::compass::CompassSessionsModel::handle(ctx)
-                        .update(ctx, |model, ctx| model.refresh_catalog(ctx));
+                        .update(ctx, |model, ctx| model.ensure_catalog(ctx));
                     widgets.push(Box::new(CompassProvidersWidget::new(ctx)));
                 } else {
                     widgets.push(Box::new(AgentProvidersWidget::new(ctx)));
@@ -1587,6 +1591,16 @@ impl AISettingsPageView {
                     widgets.push(Box::new(UsageWidget::default()));
                 }
                 widgets.push(Box::new(AgentsWidget::default()));
+            }
+            Some(AISubpage::ModelSets) => {
+                #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+                {
+                    crate::compass::CompassSessionsModel::handle(ctx)
+                        .update(ctx, |model, ctx| model.ensure_catalog(ctx));
+                    widgets.push(Box::new(
+                        super::compass_model_sets_widget::CompassModelSetsWidget::new(),
+                    ));
+                }
             }
             Some(AISubpage::Sessions) => {
                 #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
@@ -1621,7 +1635,7 @@ impl AISettingsPageView {
                 {
                     crate::compass::CompassSessionsModel::handle(ctx)
                         .update(ctx, |model, ctx| model.refresh_commands(ctx));
-                    widgets.push(Box::new(CompassMcpWidget::new()));
+                    widgets.push(Box::new(CompassMcpWidget::new(ctx)));
                 }
             }
             Some(AISubpage::Knowledge) => {
@@ -2323,10 +2337,41 @@ pub enum AISettingsPageAction {
         model_id: String,
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SelectCompassModelSet(Option<String>),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    DeleteCompassModelSet(String),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    ToggleCompassModelSetModel {
+        set_id: String,
+        provider: String,
+        model_id: String,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    MoveCompassModelSetModel {
+        set_id: String,
+        index: usize,
+        direction: isize,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SetCompassModelSetThinking {
+        set_id: String,
+        provider: String,
+        model_id: String,
+        thinking_level: Option<String>,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     SavePiProvider {
         provider: String,
         base_url: String,
         api_key: String,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SavePiCustomProvider {
+        provider: String,
+        api: String,
+        base_url: String,
+        api_key: String,
+        model_ids: Vec<String>,
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     CheckPiProviderHealth {
@@ -2346,10 +2391,26 @@ pub enum AISettingsPageAction {
         credential: String,
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    SavePiMcpServer {
+        name: String,
+        command: String,
+        args: Vec<String>,
+        url: String,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    DeletePiMcpServer(String),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     ResumePiSession {
         session_file: PathBuf,
         session_id: String,
         working_directory: PathBuf,
+    },
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    RefreshPiSession(AIConversationId),
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    ForkPiSession {
+        conversation_id: AIConversationId,
+        entry_id: String,
     },
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     ConfirmDeletePiSession {
@@ -2566,6 +2627,55 @@ impl TypedActionView for AISettingsPageView {
                 });
             }
             #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::SelectCompassModelSet(id) => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.select_model_set(id.clone(), ctx);
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::DeleteCompassModelSet(id) => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.delete_model_set(id, ctx);
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::ToggleCompassModelSetModel {
+                set_id,
+                provider,
+                model_id,
+            } => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.toggle_model_in_set(set_id, provider.clone(), model_id.clone(), ctx);
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::MoveCompassModelSetModel {
+                set_id,
+                index,
+                direction,
+            } => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.move_model_in_set(set_id, *index, *direction, ctx);
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::SetCompassModelSetThinking {
+                set_id,
+                provider,
+                model_id,
+                thinking_level,
+            } => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.set_model_set_thinking(
+                        set_id,
+                        provider,
+                        model_id,
+                        thinking_level.clone(),
+                        ctx,
+                    );
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
             AISettingsPageAction::SavePiProvider {
                 provider,
                 base_url,
@@ -2576,6 +2686,25 @@ impl TypedActionView for AISettingsPageView {
                         provider.clone(),
                         base_url.clone(),
                         api_key.clone(),
+                        ctx,
+                    );
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::SavePiCustomProvider {
+                provider,
+                api,
+                base_url,
+                api_key,
+                model_ids,
+            } => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.save_custom_provider(
+                        provider.clone(),
+                        api.clone(),
+                        base_url.clone(),
+                        api_key.clone(),
+                        model_ids.clone(),
                         ctx,
                     );
                 });
@@ -2617,6 +2746,28 @@ impl TypedActionView for AISettingsPageView {
                 });
             }
             #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::SavePiMcpServer {
+                name,
+                command,
+                args,
+                url,
+            } => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.save_mcp_server(
+                        name.clone(),
+                        command.clone(),
+                        args.clone(),
+                        url.clone(),
+                        ctx,
+                    );
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::DeletePiMcpServer(name) => {
+                crate::compass::CompassSessionsModel::handle(ctx)
+                    .update(ctx, |model, ctx| model.delete_mcp_server(name.clone(), ctx));
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
             AISettingsPageAction::ResumePiSession {
                 session_file,
                 session_id,
@@ -2629,6 +2780,25 @@ impl TypedActionView for AISettingsPageView {
                 });
             }
             #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::RefreshPiSession(conversation_id) => {
+                crate::compass::CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
+                    model.refresh_session_details(*conversation_id, ctx);
+                });
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+            AISettingsPageAction::ForkPiSession {
+                conversation_id,
+                entry_id,
+            } => {
+                if let Err(error) = crate::compass::CompassSessionsModel::handle(ctx)
+                    .update(ctx, |model, ctx| {
+                        model.fork_session(*conversation_id, entry_id.clone(), ctx)
+                    })
+                {
+                    log::warn!("Unable to fork Pi session: {error}");
+                }
+            }
+            #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
             AISettingsPageAction::ConfirmDeletePiSession {
                 session_file,
                 session_name,
@@ -2639,17 +2809,14 @@ impl TypedActionView for AISettingsPageView {
                     "This removes the shared Pi session file. It will disappear from Atlas and every other terminal using this Pi installation. This cannot be undone.",
                     vec![
                         warpui::modals::ModalButton::for_app("Cancel", |_app| {}),
-                        warpui::modals::ModalButton::for_app(
-                            "Delete permanently",
-                            move |app| {
-                                crate::compass::CompassSessionsModel::handle(app).update(
-                                    app,
-                                    |model, ctx| {
-                                        model.delete_stored_session(&session_file, ctx);
-                                    },
-                                );
-                            },
-                        ),
+                        warpui::modals::ModalButton::for_app("Delete permanently", move |app| {
+                            crate::compass::CompassSessionsModel::handle(app).update(
+                                app,
+                                |model, ctx| {
+                                    model.delete_stored_session(&session_file, ctx);
+                                },
+                            );
+                        }),
                     ],
                     |_app| {},
                 );
@@ -2666,11 +2833,9 @@ impl TypedActionView for AISettingsPageView {
             AISettingsPageAction::SetVoiceInputToggleKey(key) => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.voice_input_toggle_key.set_value(*key, ctx));
-                    report_if_error!(
-                        settings
-                            .explicitly_interacted_with_voice
-                            .set_value(true, ctx)
-                    );
+                    report_if_error!(settings
+                        .explicitly_interacted_with_voice
+                        .set_value(true, ctx));
                 });
                 ctx.notify();
             }
@@ -2882,21 +3047,17 @@ impl TypedActionView for AISettingsPageView {
             }
             AISettingsPageAction::ToggleAutoOpenRichInputOnCLIAgentStart => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .auto_open_rich_input_on_cli_agent_start
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .auto_open_rich_input_on_cli_agent_start
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }
             AISettingsPageAction::ToggleAutoDismissRichInputAfterSubmit => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .auto_dismiss_rich_input_after_submit
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .auto_dismiss_rich_input_after_submit
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }
@@ -2943,11 +3104,9 @@ impl TypedActionView for AISettingsPageView {
             }
             AISettingsPageAction::ToggleCanUseWarpCreditsWithByok => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .can_use_warp_credits_with_byok
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .can_use_warp_credits_with_byok
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }
@@ -3274,11 +3433,9 @@ impl TypedActionView for AISettingsPageView {
             }
             AISettingsPageAction::ToggleAwsBedrockCredentialsEnabled => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .aws_bedrock_credentials_enabled
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .aws_bedrock_credentials_enabled
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }
@@ -3297,11 +3454,9 @@ impl TypedActionView for AISettingsPageView {
             }
             AISettingsPageAction::ToggleIncludeAgentCommandsInHistory => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .include_agent_commands_in_history
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .include_agent_commands_in_history
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }
@@ -3310,11 +3465,9 @@ impl TypedActionView for AISettingsPageView {
                 crate::util::file::external_editor::EditorSettings::handle(ctx).update(
                     ctx,
                     |settings, ctx| {
-                        report_if_error!(
-                            settings
-                                .open_conversation_layout_preference
-                                .set_value(*layout, ctx)
-                        );
+                        report_if_error!(settings
+                            .open_conversation_layout_preference
+                            .set_value(*layout, ctx));
                     },
                 );
                 send_telemetry_from_ctx!(
@@ -3328,11 +3481,9 @@ impl TypedActionView for AISettingsPageView {
             }
             AISettingsPageAction::ToggleShowConversationHistory => {
                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .show_conversation_history
-                            .toggle_and_save_value(ctx)
-                    );
+                    report_if_error!(settings
+                        .show_conversation_history
+                        .toggle_and_save_value(ctx));
                 });
                 ctx.notify();
             }

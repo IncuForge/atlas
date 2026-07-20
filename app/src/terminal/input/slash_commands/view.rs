@@ -65,6 +65,9 @@ pub enum SlashCommandsEvent {
     SelectedPiCommand {
         name: String,
     },
+    SelectedPiBuiltinCommand {
+        name: String,
+    },
 }
 
 /// Wrapper around `InlineMenuView` specialized for slash commands.
@@ -247,6 +250,9 @@ impl InlineSlashCommandView {
             }
             AcceptSlashCommandOrSavedPrompt::PiCommand { name } => {
                 ctx.emit(SlashCommandsEvent::SelectedPiCommand { name: name.clone() });
+            }
+            AcceptSlashCommandOrSavedPrompt::PiBuiltinCommand { name } => {
+                ctx.emit(SlashCommandsEvent::SelectedPiBuiltinCommand { name: name.clone() });
             }
         }
     }

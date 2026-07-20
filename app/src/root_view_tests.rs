@@ -1,4 +1,4 @@
-﻿use warp_core::user_preferences::GetUserPreferences as _;
+use warp_core::user_preferences::GetUserPreferences as _;
 use warpui::{App, SingletonEntity};
 
 use super::{has_completed_local_onboarding, RootView, HAS_COMPLETED_ONBOARDING_KEY};

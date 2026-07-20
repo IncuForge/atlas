@@ -109,6 +109,7 @@ pub struct AgentSlide {
     model_mouse_states: Vec<MouseStateHandle>,
 
     /// Mouse state handle for the collapsed model-picker chip (closed-state click target).
+    #[allow(dead_code)]
     chip_mouse_state: MouseStateHandle,
 
     autonomy_full_mouse_state: MouseStateHandle,
@@ -275,9 +276,18 @@ impl AgentSlide {
         appearance: &Appearance,
         settings: &AgentDevelopmentSettings,
         workspace_enforces_autonomy: bool,
-        app: &AppContext,
+        _app: &AppContext,
     ) -> Box<dyn Element> {
-        let model_section = self.render_model_section(appearance, settings, app);
+        let model_note = FormattedTextElement::from_str(
+            "Models and providers are configured through Pi after setup.",
+            appearance.ui_font_family(),
+            14.,
+        )
+        .with_color(internal_colors::text_sub(
+            appearance.theme(),
+            appearance.theme().background().into_solid(),
+        ))
+        .finish();
         let autonomy_section = if workspace_enforces_autonomy {
             self.render_autonomy_workspace_enforced(appearance)
         } else {
@@ -286,7 +296,7 @@ impl AgentSlide {
 
         let upper_col = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
-            .with_child(model_section)
+            .with_child(model_note)
             .with_child(
                 Container::new(autonomy_section)
                     .with_margin_top(24.)
@@ -334,6 +344,7 @@ impl AgentSlide {
             .finish()
     }
 
+    #[allow(dead_code)]
     fn render_model_section(
         &self,
         appearance: &Appearance,
@@ -387,6 +398,7 @@ impl AgentSlide {
     /// Renders the single-row collapsed picker button: provider icon, selected title,
     /// and trailing chevron. `expanded` controls whether the chip draws its blue
     /// "focused" border (when the full-list view is active) or the neutral border.
+    #[allow(dead_code)]
     fn render_collapsed_model_chip(
         &self,
         appearance: &Appearance,
@@ -496,6 +508,7 @@ impl AgentSlide {
     /// Renders the vertical list of model rows shown inside the floating dropdown
     /// overlay. Each row shows provider icon + title on the left and an optional
     /// recommendation pill on the right.
+    #[allow(dead_code)]
     fn render_model_list_rows(
         &self,
         appearance: &Appearance,
@@ -534,6 +547,7 @@ impl AgentSlide {
         col.finish()
     }
 
+    #[allow(dead_code)]
     fn render_model_list_overlay(
         &self,
         appearance: &Appearance,
@@ -579,6 +593,7 @@ impl AgentSlide {
             .finish()
     }
 
+    #[allow(dead_code)]
     fn render_model_row(
         &self,
         appearance: &Appearance,

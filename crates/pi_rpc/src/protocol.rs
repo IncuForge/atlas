@@ -23,6 +23,13 @@ pub enum StreamingBehavior {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueMode {
+    All,
+    OneAtATime,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingLevel {
     Off,
@@ -144,6 +151,12 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,
     },
+    NewSession {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
+        parent_session: Option<String>,
+    },
     GetState {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,
@@ -163,10 +176,28 @@ pub enum Command {
         #[serde(rename = "modelId")]
         model_id: String,
     },
+    CycleModel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
     SetThinkingLevel {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,
         level: ThinkingLevel,
+    },
+    CycleThinkingLevel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
+    SetSteeringMode {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        mode: QueueMode,
+    },
+    SetFollowUpMode {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        mode: QueueMode,
     },
     Compact {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,7 +205,56 @@ pub enum Command {
         #[serde(rename = "customInstructions", skip_serializing_if = "Option::is_none")]
         custom_instructions: Option<String>,
     },
+    SetAutoCompaction {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        enabled: bool,
+    },
+    SetAutoRetry {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        enabled: bool,
+    },
+    AbortRetry {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
+    Bash {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        command: String,
+    },
+    AbortBash {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
     GetSessionStats {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
+    ExportHtml {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        #[serde(rename = "outputPath", skip_serializing_if = "Option::is_none")]
+        output_path: Option<String>,
+    },
+    SwitchSession {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        #[serde(rename = "sessionPath")]
+        session_path: String,
+    },
+    Fork {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        #[serde(rename = "entryId")]
+        entry_id: String,
+    },
+    Clone {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
+    GetForkMessages {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,
     },
@@ -187,6 +267,15 @@ pub enum Command {
     GetTree {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,
+    },
+    GetLastAssistantText {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
+    SetSessionName {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        name: String,
     },
     GetCommands {
         #[serde(skip_serializing_if = "Option::is_none")]

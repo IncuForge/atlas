@@ -1,4 +1,3 @@
-use crate::TemplatableMCPServerManager;
 use crate::ai::blocklist::BlocklistAIPermissions;
 use crate::ai::execution_profiles::profiles::{
     AIExecutionProfilesModel, AIExecutionProfilesModelEvent, ClientProfileId,
@@ -12,18 +11,19 @@ use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::settings::AISettings;
 use crate::ui_components::icons::Icon;
 use crate::view_components::action_button::{ActionButton, ButtonSize, SecondaryTheme};
+use crate::TemplatableMCPServerManager;
 use std::path::PathBuf;
 use uuid::Uuid;
 use warp_core::features::FeatureFlag;
-use warpui::SingletonEntity;
 use warpui::elements::ParentElement;
+use warpui::SingletonEntity;
 use warpui::{
-    AppContext, Element, Entity, TypedActionView, View, ViewContext, ViewHandle,
     elements::{
         ConstrainedBox, Container, CrossAxisAlignment, Empty, Flex, MainAxisAlignment,
         MainAxisSize, Shrinkable, Text, Wrap,
     },
     fonts::{Properties, Weight},
+    AppContext, Element, Entity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
 #[derive(Debug, Clone)]
@@ -128,7 +128,7 @@ impl View for ExecutionProfileView {
             .map(|info| info.display_name.clone())
             .unwrap_or_else(|| crate::t!("settings-exec-profile-auto"));
 
-        // title 模型 fallback 到 base 的显示名,与 base 一致表示"未独立设置"。
+        // Title generation falls back to the base model when it is not set independently.
         let title_model = profile
             .title_model
             .as_ref()
@@ -141,7 +141,7 @@ impl View for ExecutionProfileView {
                     .clone()
             });
 
-        // active AI 模型(prompt suggestions / NLD / relevant files 用),fallback 到 base。
+        // Active AI features fall back to the base model when no override is set.
         let active_ai_model = profile
             .active_ai_model
             .as_ref()
@@ -154,7 +154,7 @@ impl View for ExecutionProfileView {
                     .clone()
             });
 
-        // Next Command 模型(灰色补全 / zero-state 建议),fallback 到 base。
+        // Next Command falls back to the base model when no low-latency override is set.
         let next_command_model = profile
             .next_command_model
             .as_ref()
@@ -194,10 +194,10 @@ impl View for ExecutionProfileView {
                         .with_child(self.edit_button.as_ref(app).render(app))
                         .finish(),
                 )
-                .with_child(if FeatureFlag::CompassPiMigration.is_enabled() {
+                .with_child(if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                     Container::new(
                         Text::new(
-                            "Compass uses Pi's selected model. Workflow permission enforcement is being migrated to Pi and is not active yet.",
+                            "The Pi model and capability rules below apply when this profile starts a new Compass conversation. Existing Pi sessions keep their startup policy. Atlas terminal approval preferences are retained for compatibility, but Pi RPC does not enforce them.",
                             appearance.ui_font_family(),
                             appearance.ui_font_body(),
                         )
@@ -227,16 +227,67 @@ impl View for ExecutionProfileView {
                         .with_margin_bottom(8.)
                         .finish(),
                     );
-                    if FeatureFlag::CompassPiMigration.is_enabled() {
-                        let pi_model = crate::compass::CompassSessionsModel::as_ref(app)
-                            .selected_model()
-                            .map(|model| format!("{} · {}/{}", model.name, model.provider, model.id))
-                            .unwrap_or_else(|| "No model selected in Pi".to_owned());
+                    if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
+                        let compass = crate::compass::CompassSessionsModel::as_ref(app);
+                        let pi_model = profile
+                            .compass_provider
+                            .as_ref()
+                            .zip(profile.compass_model.as_ref())
+                            .map(|(provider, model_id)| {
+                                compass
+                                    .catalog()
+                                    .iter()
+                                    .find(|model| {
+                                        &model.provider == provider && &model.id == model_id
+                                    })
+                                    .map(|model| {
+                                        format!("{} · {}/{}", model.name, provider, model_id)
+                                    })
+                                    .unwrap_or_else(|| format!("{provider}/{model_id}"))
+                            })
+                            .unwrap_or_else(|| "Use Pi's current default".to_owned());
                         model_flex.add_child(with_standard_vertical_margin(
                             render_model_line_with_icon(
                                 Icon::Lightning,
                                 "Pi model",
                                 pi_model,
+                                appearance,
+                                is_any_ai_enabled,
+                            ),
+                        ));
+                        model_flex.add_child(with_standard_vertical_margin(
+                            render_permission_line_with_icon(
+                                Icon::Globe,
+                                "Web access",
+                                if profile.web_search_enabled {
+                                    "Enabled via Pi Search Hub settings".to_owned()
+                                } else {
+                                    "Disabled".to_owned()
+                                },
+                                appearance,
+                                is_any_ai_enabled,
+                            ),
+                        ));
+                        model_flex.add_child(with_standard_vertical_margin(
+                            render_permission_line_with_icon(
+                                Icon::Dataflow,
+                                "Pi MCP servers",
+                                compass_resource_policy_summary(
+                                    &profile.compass_mcp_allowlist,
+                                    &profile.compass_mcp_denylist,
+                                ),
+                                appearance,
+                                is_any_ai_enabled,
+                            ),
+                        ));
+                        model_flex.add_child(with_standard_vertical_margin(
+                            render_permission_line_with_icon(
+                                Icon::Lightbulb,
+                                "Pi skills",
+                                compass_resource_policy_summary(
+                                    &profile.compass_skill_allowlist,
+                                    &profile.compass_skill_denylist,
+                                ),
                                 appearance,
                                 is_any_ai_enabled,
                             ),
@@ -288,7 +339,7 @@ impl View for ExecutionProfileView {
                             ),
                         ));
                     }
-                    if !FeatureFlag::CompassPiMigration.is_enabled()
+                    if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
                         && FeatureFlag::LocalComputerUse.is_enabled()
                     {
                         model_flex.add_child(with_standard_vertical_margin(
@@ -422,7 +473,7 @@ impl View for ExecutionProfileView {
                             ),
                         ));
 
-                        if !FeatureFlag::CompassPiMigration.is_enabled() {
+                        if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
                             permissions_column.add_child(with_standard_vertical_margin(
                                 render_action_permission_line_with_icon(
                                     Icon::Dataflow,
@@ -468,7 +519,7 @@ impl View for ExecutionProfileView {
 
                         }
 
-                        if !FeatureFlag::CompassPiMigration.is_enabled()
+                        if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
                             && FeatureFlag::WebSearchUI.is_enabled()
                         {
                             permissions_column.add_child(with_standard_vertical_margin(
@@ -749,6 +800,15 @@ fn render_model_line_with_icon(
             .finish(),
     )
     .finish()
+}
+
+fn compass_resource_policy_summary(allowlist: &[String], denylist: &[String]) -> String {
+    match (allowlist.len(), denylist.len()) {
+        (0, 0) => "All available".to_owned(),
+        (allowed, 0) => format!("Allow only {allowed}"),
+        (0, denied) => format!("All except {denied} blocked"),
+        (allowed, denied) => format!("Allow only {allowed}; {denied} blocked"),
+    }
 }
 
 fn render_permission_line_with_icon(

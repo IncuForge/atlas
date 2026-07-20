@@ -1351,11 +1351,13 @@ fn initialize_app(
             });
 
             for window_id in ctx.window_ids().collect_vec() {
-                SettingsPaneManager::handle(ctx)
-                    .read(ctx, |model, _| model.settings_view(window_id))
-                    .update(ctx, |settings, ctx| {
+                if let Some(settings_view) = SettingsPaneManager::handle(ctx)
+                    .read(ctx, |model, _| model.find_settings_view(window_id))
+                {
+                    settings_view.update(ctx, |settings, ctx| {
                         settings.refresh_preferred_graphics_backend_dropdown(ctx);
-                    })
+                    });
+                }
             }
 
             send_telemetry_from_app_ctx!(event, ctx);
@@ -2310,8 +2312,6 @@ pub fn enabled_features() -> HashSet<FeatureFlag> {
         FeatureFlag::SelectablePrompt,
         #[cfg(feature = "agent_mode")]
         FeatureFlag::AgentMode,
-        #[cfg(feature = "compass_pi")]
-        FeatureFlag::CompassPiMigration,
         #[cfg(feature = "resize_fix")]
         FeatureFlag::ResizeFix,
         #[cfg(feature = "richtext_multiselect")]

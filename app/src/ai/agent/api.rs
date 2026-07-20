@@ -78,6 +78,16 @@ impl From<ServerConversationToken> for String {
 }
 
 #[derive(Debug, Clone)]
+pub struct CompassProfilePolicy {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub mcp_allowlist: Vec<String>,
+    pub mcp_denylist: Vec<String>,
+    pub skill_allowlist: Vec<String>,
+    pub skill_denylist: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RequestParams {
     pub input: Vec<AIAgentInput>,
     pub conversation_token: Option<ServerConversationToken>,
@@ -112,6 +122,7 @@ pub struct RequestParams {
     pub autonomy_level: warp_multi_agent_api::AutonomyLevel,
     pub isolation_level: warp_multi_agent_api::IsolationLevel,
     pub web_search_enabled: bool,
+    pub compass_profile_policy: CompassProfilePolicy,
     pub computer_use_enabled: bool,
     pub ask_user_question_enabled: bool,
     pub research_agent_enabled: bool,
@@ -226,6 +237,14 @@ impl RequestParams {
             autonomy_level: warp_multi_agent_api::AutonomyLevel::Supervised,
             isolation_level: warp_multi_agent_api::IsolationLevel::None,
             web_search_enabled: false,
+            compass_profile_policy: CompassProfilePolicy {
+                provider: None,
+                model: None,
+                mcp_allowlist: Vec::new(),
+                mcp_denylist: Vec::new(),
+                skill_allowlist: Vec::new(),
+                skill_denylist: Vec::new(),
+            },
             computer_use_enabled: false,
             ask_user_question_enabled: false,
             research_agent_enabled: false,
@@ -352,8 +371,19 @@ impl RequestParams {
             warp_multi_agent_api::IsolationLevel::None
         };
 
-        let web_search_enabled =
-            BlocklistAIPermissions::as_ref(app).get_web_search_enabled(app, terminal_view_id);
+        let active_profile = AIExecutionProfilesModel::as_ref(app)
+            .active_profile(terminal_view_id, app)
+            .data()
+            .clone();
+        let web_search_enabled = active_profile.web_search_enabled;
+        let compass_profile_policy = CompassProfilePolicy {
+            provider: active_profile.compass_provider.clone(),
+            model: active_profile.compass_model.clone(),
+            mcp_allowlist: active_profile.compass_mcp_allowlist.clone(),
+            mcp_denylist: active_profile.compass_mcp_denylist.clone(),
+            skill_allowlist: active_profile.compass_skill_allowlist.clone(),
+            skill_denylist: active_profile.compass_skill_denylist.clone(),
+        };
         let research_agent_enabled = app
             .private_user_preferences()
             .read_value("ResearchAgentEnabled")
@@ -387,19 +417,13 @@ impl RequestParams {
         // last. If the active model isn't configurable or has been removed
         // server-side, drop the override; otherwise clamp it to the model's
         // current `[min, max]` range.
-        let context_window_limit = {
-            let profile_data = AIExecutionProfilesModel::as_ref(app)
-                .active_profile(terminal_view_id, app)
-                .data()
-                .clone();
-            profile_data
-                .configurable_context_window(app)
-                .and_then(|cw| {
-                    profile_data
-                        .context_window_limit
-                        .map(|v| v.clamp(cw.min, cw.max))
-                })
-        };
+        let context_window_limit = active_profile
+            .configurable_context_window(app)
+            .and_then(|cw| {
+                active_profile
+                    .context_window_limit
+                    .map(|value| value.clamp(cw.min, cw.max))
+            });
 
         Self {
             input: request_input.all_inputs().cloned().collect(),
@@ -426,6 +450,7 @@ impl RequestParams {
             autonomy_level,
             isolation_level,
             web_search_enabled,
+            compass_profile_policy,
             computer_use_enabled,
             ask_user_question_enabled,
             research_agent_enabled,

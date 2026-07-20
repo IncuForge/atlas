@@ -28,17 +28,17 @@ use crate::terminal::cli_agent_sessions::{
 use crate::terminal::model::session::SessionType;
 use warp_core::ui::Icon as WarpIcon;
 
-use super::AcceptSlashCommandOrSavedPrompt;
+use super::{AcceptSlashCommandOrSavedPrompt, PI_BUILTIN_COMMANDS, PiBuiltinCommand};
 use crate::{
     ai::blocklist::{
         agent_view::{AgentViewController, AgentViewControllerEvent},
         block::cli_controller::{CLISubagentController, CLISubagentEvent},
     },
     search::{
-        slash_command_menu::{
-            static_commands::commands::COMMAND_REGISTRY, SlashCommandId, StaticCommand,
-        },
         SyncDataSource,
+        slash_command_menu::{
+            SlashCommandId, StaticCommand, static_commands::commands::COMMAND_REGISTRY,
+        },
     },
     settings::{AISettings, AISettingsChangedEvent, InputSettings, InputSettingsChangedEvent},
     terminal::model::session::active_session::{ActiveSession, ActiveSessionEvent},
@@ -148,7 +148,7 @@ impl SlashCommandDataSource {
         let mut session_context = Availability::empty();
 
         let is_agent_view_active = self.agent_view_controller.as_ref(ctx).is_active();
-        let is_compass_agent = FeatureFlag::CompassPiMigration.is_enabled()
+        let is_compass_agent = cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && is_agent_view_active
             && !is_cli_agent_input;
         if !FeatureFlag::AgentView.is_enabled() {
@@ -268,7 +268,7 @@ impl SyncDataSource for SlashCommandDataSource {
         query: &Query,
         app: &warpui::AppContext,
     ) -> Result<Vec<QueryResult<Self::Action>>, DataSourceRunErrorWrapper> {
-        let is_compass_agent = FeatureFlag::CompassPiMigration.is_enabled()
+        let is_compass_agent = cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && self.agent_view_controller.as_ref(app).is_active()
             && !self.is_cli_agent_input_open(app);
         if query.text.is_empty() && !is_compass_agent {
@@ -283,8 +283,31 @@ impl SyncDataSource for SlashCommandDataSource {
         const SCORE_MULTIPLIER: OrderedFloat<f64> = OrderedFloat(1000.0);
 
         if is_compass_agent {
+            for command in PI_BUILTIN_COMMANDS {
+                let item = InlineItem::from_pi_builtin_command(command, app);
+                if query_text.is_empty() {
+                    results.push(QueryResult::from(item.with_score(OrderedFloat(2.0))));
+                } else if let Some(fuzzy_result) = SlashCommandFuzzyMatchResult::try_match(
+                    &query_text,
+                    command.name,
+                    Some(command.description),
+                ) {
+                    let score = fuzzy_result.score();
+                    results.push(QueryResult::from(
+                        item.with_name_match_result(fuzzy_result.name_match_result)
+                            .with_description_match_result(fuzzy_result.description_match_result)
+                            .with_score(OrderedFloat(score) * SCORE_MULTIPLIER),
+                    ));
+                }
+            }
             for command in &self.pi_commands {
                 let command_name = command.name.strip_prefix('/').unwrap_or(&command.name);
+                if PI_BUILTIN_COMMANDS
+                    .iter()
+                    .any(|builtin| builtin.name == command_name)
+                {
+                    continue;
+                }
                 let item = InlineItem::from_pi_command(command, app);
                 if query_text.is_empty() {
                     results.push(QueryResult::from(item.with_score(OrderedFloat(1.0))));
@@ -431,6 +454,22 @@ pub struct InlineItem {
 }
 
 impl InlineItem {
+    fn from_pi_builtin_command(command: &PiBuiltinCommand, app: &AppContext) -> Self {
+        let appearance = Appearance::as_ref(app);
+        Self {
+            action: AcceptSlashCommandOrSavedPrompt::PiBuiltinCommand {
+                name: command.name.to_owned(),
+            },
+            icon_path: WarpIcon::Zap.into(),
+            name: format!("/{}", command.name),
+            description: Some(command.description.to_owned()),
+            font_family: appearance.monospace_font_family(),
+            name_match_result: None,
+            description_match_result: None,
+            score: OrderedFloat(f64::MIN),
+        }
+    }
+
     fn from_pi_command(command: &compass_core::CompassCommandInfo, app: &AppContext) -> Self {
         let appearance = Appearance::as_ref(app);
         let name = command.name.strip_prefix('/').unwrap_or(&command.name);

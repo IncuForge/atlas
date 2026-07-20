@@ -1469,9 +1469,24 @@ impl RootView {
             workspace_setting,
         };
 
-        // 去中心化分支:`is_logged_in` 在本地模式下恒为 true,这里保留原结构是为了
-        // 在编译期保留 wasm/onboarding 等其它分支的可达性,不需要的子分支永远不会触发。
-        let auth_onboarding_state = if auth_state.is_logged_in() {
+        let should_show_local_onboarding = cfg!(not(target_family = "wasm"))
+            && FeatureFlag::ZapNewSettingsModes.is_enabled()
+            && FeatureFlag::AgentOnboarding.is_enabled()
+            && !has_completed_local_onboarding(ctx);
+
+        // Local OSS auth is always considered logged in, so first-run onboarding must be
+        // evaluated before the authentication branch.
+        let auth_onboarding_state = if cfg!(not(target_family = "wasm"))
+            && should_show_local_onboarding
+        {
+            let workspace_args_box: Box<WorkspaceArgs> = workspace_args.into();
+            let onboarding_view = Self::create_agent_onboarding_view(ctx);
+            onboarding_view.update(ctx, |view, ctx| view.start_onboarding(ctx));
+            AuthOnboardingState::Onboarding {
+                onboarding_view,
+                target: AuthOnboardingTarget::Workspace(workspace_args_box),
+            }
+        } else if auth_state.is_logged_in() {
             AuthOnboardingState::Terminal(workspace_args.create_workspace(ctx))
         } else {
             cfg_if! {
@@ -1790,6 +1805,16 @@ impl RootView {
         ctx.emit(RootViewEvent::AuthOnboardingStateChanged);
         ctx.notify();
         true
+    }
+
+    fn open_atlas_onboarding(&mut self, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::AgentOnboarding.is_enabled() {
+            log::warn!("Attempted to open onboarding without AgentOnboarding enabled");
+            return;
+        }
+        self.auth_onboarding_state.try_open_onboarding_slides(ctx);
+        ctx.emit(RootViewEvent::AuthOnboardingStateChanged);
+        ctx.notify();
     }
 
     fn onboarding_theme_kind(theme_name: &str) -> Option<ThemeKind> {
@@ -2572,6 +2597,7 @@ pub enum RootViewAction {
     ShowOrHideNonQuakeModeWindows,
     ToggleFullscreen,
     DebugEnterOnboardingState,
+    OpenAtlasOnboarding,
 }
 
 impl TypedActionView for RootView {
@@ -2595,6 +2621,7 @@ impl TypedActionView for RootView {
             RootViewAction::DebugEnterOnboardingState => {
                 self.debug_enter_onboarding_state(&(), ctx);
             }
+            RootViewAction::OpenAtlasOnboarding => self.open_atlas_onboarding(ctx),
         }
     }
 }

@@ -2,9 +2,10 @@ use compass_core::{AssistantDeltaKind, CompassEvent};
 use serde_json::json;
 
 use super::{
-    CompassSessionBinding, CompassSessionState, CompassSessionStatus, assistant_error,
-    assistant_text, load_session_bindings, parse_pi_package_catalog, resumable_session_file,
-    save_session_bindings,
+    assistant_error, assistant_text, load_model_sets, load_session_bindings,
+    parse_pi_package_catalog, resumable_session_file, save_model_sets, save_session_bindings,
+    CompassModelSet, CompassModelSetsFile, CompassScopedModel, CompassSessionBinding,
+    CompassSessionState, CompassSessionStatus,
 };
 
 #[test]
@@ -104,6 +105,33 @@ fn compass_session_bindings_roundtrip() {
     assert_eq!(
         load_session_bindings(&path).get("atlas-conversation-1"),
         Some(&binding)
+    );
+}
+
+#[test]
+fn model_sets_roundtrip_and_emit_pi_scope_patterns() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("model-sets.json");
+    let model_sets = CompassModelSetsFile {
+        active_id: Some("review".to_owned()),
+        sets: vec![CompassModelSet {
+            id: "review".to_owned(),
+            name: "Deep review".to_owned(),
+            models: vec![CompassScopedModel {
+                provider: "anthropic".to_owned(),
+                model_id: "claude-opus".to_owned(),
+                thinking_level: Some("high".to_owned()),
+            }],
+        }],
+    };
+
+    save_model_sets(&path, &model_sets);
+
+    let restored = load_model_sets(&path);
+    assert_eq!(restored, model_sets);
+    assert_eq!(
+        restored.sets[0].models[0].pattern(),
+        "anthropic/claude-opus:high"
     );
 }
 

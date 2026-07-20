@@ -14,12 +14,12 @@ use crate::ai::blocklist::block::cli::CLISubagentViewMode;
 use crate::ai::blocklist::block::cli_controller::CLISubagentController;
 use crate::ai::blocklist::history_model::{CLIAgentConversation, LoadedConversationData};
 use crate::ai::blocklist::{BlocklistAIContextModel, SerializedBlockListItem};
-use crate::terminal::TerminalModel;
 use crate::terminal::input::message_bar::Message as InputMessage;
 use crate::terminal::input::message_bar::MessageItem;
 use crate::terminal::model::block::SerializedBlock;
 use crate::terminal::model::rich_content::RichContentType;
 use crate::terminal::model_events::ModelEventDispatcher;
+use crate::terminal::TerminalModel;
 use crate::util::bindings::keybinding_name_to_keystroke;
 use chrono::{DateTime, Local};
 use itertools::Itertools;
@@ -28,10 +28,10 @@ use std::ops::Not;
 
 use super::DEFAULT_AI_BLOCK_HEIGHT;
 
+use crate::ai::agent::task::helper::MessageExt;
 use crate::ai::agent::AIAgentActionResultType;
 use crate::ai::agent::CreateDocumentsRequest;
 use crate::ai::agent::MessageId;
-use crate::ai::agent::task::helper::MessageExt;
 use crate::ai::agent::{
     AIAgentAction, AIAgentActionType, AIAgentOutputMessage, AIAgentOutputMessageType,
     CreateDocumentsResult, EditDocumentsResult,
@@ -41,12 +41,12 @@ use crate::ai::document::ai_document_model::AIDocumentModel;
 use crate::{
     ai::{
         agent::{
-            AIAgentExchange, AIAgentExchangeId, AIAgentOutput,
             conversation::{AIConversation, AIConversationId},
+            AIAgentExchange, AIAgentExchangeId, AIAgentOutput,
         },
         blocklist::{
-            AIBlock, BlocklistAIActionModel, BlocklistAIController, ClientIdentifiers,
-            history_model::BlocklistAIHistoryModel, model::AIBlockModelImpl,
+            history_model::BlocklistAIHistoryModel, model::AIBlockModelImpl, AIBlock,
+            BlocklistAIActionModel, BlocklistAIController, ClientIdentifiers,
         },
         restored_conversations::RestoredAgentConversations,
     },

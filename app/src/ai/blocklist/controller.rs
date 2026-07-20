@@ -671,22 +671,23 @@ impl BlocklistAIController {
         let cancellation_reason =
             self.cancel_active_conversation_for_follow_up(conversation_id, ctx);
 
-        if !FeatureFlag::CompassPiMigration.is_enabled() {
+        if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
             if let Some(slash_command_request) = SlashCommandRequest::from_query(query.as_str()) {
                 slash_command_request.send_request(self, is_queued_prompt, ctx);
                 return;
             }
         }
 
-        let (query, user_query_mode) = if !FeatureFlag::CompassPiMigration.is_enabled() {
-            if let Some(q) = commands::strip_command_prefix(&query, commands::PLAN_NAME) {
-                (q, UserQueryMode::Plan)
+        let (query, user_query_mode) =
+            if !cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
+                if let Some(q) = commands::strip_command_prefix(&query, commands::PLAN_NAME) {
+                    (q, UserQueryMode::Plan)
+                } else {
+                    (query, UserQueryMode::Normal)
+                }
             } else {
                 (query, UserQueryMode::Normal)
-            }
-        } else {
-            (query, UserQueryMode::Normal)
-        };
+            };
 
         let should_prepend_finished_action_results = matches!(
             input_query.input_query,

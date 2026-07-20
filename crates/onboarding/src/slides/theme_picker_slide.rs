@@ -46,7 +46,7 @@ struct ThemeOption {
 
 pub struct ThemePickerSlide {
     onboarding_state: ModelHandle<OnboardingStateModel>,
-    theme_options: [ThemeOption; 4],
+    theme_options: Vec<ThemeOption>,
     selected_theme_index: usize,
     sync_with_os: bool,
     sync_with_os_mouse: MouseStateHandle,
@@ -57,14 +57,18 @@ pub struct ThemePickerSlide {
 
 impl ThemePickerSlide {
     pub(crate) fn new(
-        themes: [WarpTheme; 4],
+        themes: Vec<WarpTheme>,
         onboarding_state: ModelHandle<OnboardingStateModel>,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
-        let theme_options = themes.map(|theme| ThemeOption {
-            theme,
-            mouse_state: MouseStateHandle::default(),
-        });
+        assert!(!themes.is_empty(), "onboarding requires at least one theme");
+        let theme_options = themes
+            .into_iter()
+            .map(|theme| ThemeOption {
+                theme,
+                mouse_state: MouseStateHandle::default(),
+            })
+            .collect::<Vec<_>>();
 
         ctx.subscribe_to_model(&onboarding_state, |_me, _model, event, ctx| {
             if matches!(event, OnboardingStateEvent::IntentionChanged) {
@@ -232,7 +236,7 @@ impl ThemePickerSlide {
         .finish()
     }
 
-    fn render_bottom_nav(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+    fn render_bottom_nav(&self, appearance: &Appearance, _app: &AppContext) -> Box<dyn Element> {
         let back_button = self.back_button.render(
             appearance,
             button::Params {
@@ -270,19 +274,7 @@ impl ThemePickerSlide {
             },
         );
 
-        let (step_index, step_count) = if theme_picker_last {
-            let is_terminal = matches!(
-                self.onboarding_state.as_ref(app).intention(),
-                OnboardingIntention::Terminal
-            );
-            if is_terminal {
-                (3, 4)
-            } else {
-                (4, 5)
-            }
-        } else {
-            (0, 4)
-        };
+        let (step_index, step_count) = if theme_picker_last { (3, 4) } else { (0, 3) };
 
         bottom_nav::onboarding_bottom_nav(
             appearance,

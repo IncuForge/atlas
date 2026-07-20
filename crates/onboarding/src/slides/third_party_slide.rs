@@ -273,7 +273,7 @@ impl ThirdPartySlide {
     fn render_bottom_nav(
         &self,
         appearance: &Appearance,
-        intention: OnboardingIntention,
+        _intention: OnboardingIntention,
     ) -> Box<dyn Element> {
         let back_button = self.back_button.render(
             appearance,
@@ -305,8 +305,7 @@ impl ThirdPartySlide {
             },
         );
 
-        let is_terminal = matches!(intention, OnboardingIntention::Terminal);
-        let (step_index, step_count) = if is_terminal { (2, 4) } else { (3, 5) };
+        let (step_index, step_count) = (2, 4);
         bottom_nav::onboarding_bottom_nav(
             appearance,
             step_index,

@@ -72,7 +72,7 @@ struct OnboardingMainView {
 
 impl OnboardingMainView {
     fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let themes = [phenomenon(), dark_theme(), light_theme(), adeberry()];
+        let themes = vec![phenomenon(), dark_theme(), light_theme(), adeberry()];
         let default_model_id = LLMId::from("auto");
         let models = vec![
             OnboardingModelInfo {

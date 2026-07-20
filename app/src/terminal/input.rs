@@ -3874,7 +3874,7 @@ impl Input {
     }
 
     fn open_model_selector(&mut self, ctx: &mut ViewContext<Self>) {
-        if FeatureFlag::CompassPiMigration.is_enabled() {
+        if cfg!(all(not(target_family = "wasm"), feature = "compass_pi")) {
             self.agent_input_footer.update(ctx, |footer, ctx| {
                 footer.open_model_selector(ctx);
             });
@@ -12144,7 +12144,7 @@ impl Input {
             });
         }
 
-        let detected = if FeatureFlag::CompassPiMigration.is_enabled()
+        let detected = if cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && self.agent_view_controller.as_ref(ctx).is_active()
         {
             SlashCommandEntryState::None
@@ -13619,7 +13619,7 @@ impl TypedActionView for Input {
                 ctx.emit(Event::TryHandlePassiveCodeDiff(action.clone()));
             }
             InputAction::ToggleAgentViewShortcuts => {
-                if FeatureFlag::CompassPiMigration.is_enabled()
+                if cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
                     && self.agent_view_controller.as_ref(ctx).is_active()
                 {
                     self.toggle_legacy_slash_commands_menu(ctx);
