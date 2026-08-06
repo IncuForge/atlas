@@ -42,6 +42,18 @@ pub enum CompassEvent {
     },
     CompactionStarted,
     CompactionFinished,
+    /// Pi scheduled a retry after a transient compaction or branch-summary error.
+    SummarizationRetryScheduled {
+        attempt: Option<u64>,
+        max_attempts: Option<u64>,
+        error_message: Option<String>,
+    },
+    /// A scheduled summarization retry started. `source` is `compaction` or `branchSummary`.
+    SummarizationRetryAttemptStarted {
+        source: Option<String>,
+    },
+    /// Pi's summarization retry loop completed, successfully or otherwise.
+    SummarizationRetryFinished,
     ExtensionUiRequest(pi_rpc::ExtensionUiRequest),
     Unknown {
         kind: String,
@@ -57,7 +69,7 @@ pub fn normalize_incoming(incoming: Incoming) -> CompassEvent {
     }
 }
 
-fn normalize_event(event: Event) -> CompassEvent {
+fn normalize_event(mut event: Event) -> CompassEvent {
     match event.kind.as_str() {
         "agent_start" => CompassEvent::AgentStarted,
         "agent_settled" => CompassEvent::AgentSettled,
@@ -70,6 +82,11 @@ fn normalize_event(event: Event) -> CompassEvent {
         "queue_update" => normalize_queue_update(event),
         "compaction_start" => CompassEvent::CompactionStarted,
         "compaction_end" => CompassEvent::CompactionFinished,
+        "summarization_retry_scheduled" => normalize_summarization_retry_scheduled(event),
+        "summarization_retry_attempt_start" => CompassEvent::SummarizationRetryAttemptStarted {
+            source: take_string(&mut event.fields, "source"),
+        },
+        "summarization_retry_finished" => CompassEvent::SummarizationRetryFinished,
         _ => unknown(event),
     }
 }
@@ -156,6 +173,14 @@ fn normalize_queue_update(mut event: Event) -> CompassEvent {
     }
 }
 
+fn normalize_summarization_retry_scheduled(mut event: Event) -> CompassEvent {
+    CompassEvent::SummarizationRetryScheduled {
+        attempt: take_u64(&mut event.fields, "attempt"),
+        max_attempts: take_u64(&mut event.fields, "maxAttempts"),
+        error_message: take_string(&mut event.fields, "errorMessage"),
+    }
+}
+
 fn take_tool_identity(fields: &mut Map<String, Value>) -> Option<(String, String)> {
     Some((
         take_string(fields, "toolCallId")?,
@@ -165,6 +190,10 @@ fn take_tool_identity(fields: &mut Map<String, Value>) -> Option<(String, String
 
 fn take_string(fields: &mut Map<String, Value>, key: &str) -> Option<String> {
     fields.remove(key)?.as_str().map(ToOwned::to_owned)
+}
+
+fn take_u64(fields: &mut Map<String, Value>, key: &str) -> Option<u64> {
+    fields.remove(key)?.as_u64()
 }
 
 fn take_string_array(fields: &mut Map<String, Value>, key: &str) -> Vec<String> {

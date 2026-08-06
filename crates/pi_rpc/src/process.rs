@@ -4,7 +4,9 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 
-use async_process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
+pub use async_process::ChildStderr;
+
+use async_process::{Child, ChildStdin, ChildStdout, Stdio};
 use futures_lite::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use thiserror::Error;
 

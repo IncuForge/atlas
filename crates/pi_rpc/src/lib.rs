@@ -10,8 +10,8 @@ mod protocol;
 
 pub use codec::{DEFAULT_MAX_RECORD_BYTES, DecodeError, JsonlDecoder, decode_record};
 pub use process::{
-    PiCompatibility, PiLaunchOptions, PiProcess, PiReader, PiRuntimeProbe, PiVersion, PiWriter,
-    ProcessError,
+    ChildStderr, PiCompatibility, PiLaunchOptions, PiProcess, PiReader, PiRuntimeProbe, PiVersion,
+    PiWriter, ProcessError,
 };
 pub use protocol::{
     Command, Event, ExtensionUiRequest, ImageContent, Incoming, QueueMode, RequestId, Response,

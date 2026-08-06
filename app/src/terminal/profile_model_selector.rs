@@ -789,7 +789,9 @@ impl ProfileModelSelector {
             return;
         };
         let is_lm_studio = model.provider.eq_ignore_ascii_case("lmstudio");
-        let levels = model.supported_thinking_levels();
+        let active_conversation =
+            BlocklistAIHistoryModel::as_ref(ctx).active_conversation_id(self.terminal_view_id);
+        let levels = compass.session_thinking_levels(active_conversation);
         let selected = compass
             .selected_thinking_level()
             .filter(|level| levels.contains(level))
@@ -842,10 +844,13 @@ impl ProfileModelSelector {
 
     #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
     fn should_render_thinking_selector(&self, app: &AppContext) -> bool {
+        let active_conversation =
+            BlocklistAIHistoryModel::as_ref(app).active_conversation_id(self.terminal_view_id);
         cfg!(all(not(target_family = "wasm"), feature = "compass_pi"))
             && CompassSessionsModel::as_ref(app)
-                .selected_model()
-                .is_some_and(|model| model.supported_thinking_levels().len() > 1)
+                .session_thinking_levels(active_conversation)
+                .len()
+                > 1
     }
 
     pub fn set_blurred(&mut self, is_blurred: bool, ctx: &mut ViewContext<Self>) {

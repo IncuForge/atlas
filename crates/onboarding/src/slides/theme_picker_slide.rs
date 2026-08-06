@@ -9,6 +9,7 @@ use pathfinder_color::ColorU;
 use ui_components::{button, Component as _, Options as _};
 use warp_core::features::FeatureFlag;
 use warp_core::send_telemetry_from_ctx;
+use warp_core::ui::color::contrast::relative_luminance;
 use warp_core::ui::{appearance::Appearance, theme::color::internal_colors, theme::WarpTheme};
 use warpui::{
     elements::{
@@ -23,6 +24,16 @@ use warpui::{
     ui_components::components::{UiComponent, UiComponentStyles},
     AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
 };
+
+/// Relative-luminance threshold above which a theme background counts as light. Matches the
+/// threshold `Fill::fade_into_background` already uses for the same light/dark judgement.
+const LIGHT_THEME_LUMINANCE: f32 = 0.2;
+
+/// Whether `theme` reads as a light theme, judged from background luminance rather than its
+/// display name so that renaming or replacing a theme cannot desynchronize the onboarding preview.
+fn theme_is_light(theme: &WarpTheme) -> bool {
+    relative_luminance(theme.background().into_solid()) > LIGHT_THEME_LUMINANCE
+}
 
 #[derive(Debug, Clone)]
 pub enum ThemePickerSlideEvent {
@@ -426,6 +437,14 @@ impl ThemePickerSlide {
         "async/png/onboarding/agent_intention/theme/theme_adeberry_horizontal.png",
     ];
 
+    /// Whether the selected theme reads as a light theme, judged from its background luminance so
+    /// that renaming or replacing a theme cannot silently desynchronize the preview.
+    fn selected_theme_is_light(&self) -> bool {
+        self.theme_options
+            .get(self.selected_theme_index)
+            .is_some_and(|option| theme_is_light(&option.theme))
+    }
+
     fn theme_visual_path(&self, app: &AppContext) -> &'static str {
         let state = self.onboarding_state.as_ref(app);
         let vertical = state.ui_customization().use_vertical_tabs;
@@ -433,13 +452,14 @@ impl ThemePickerSlide {
             OnboardingIntention::AgentDrivenDevelopment => "agent_intention",
             OnboardingIntention::Terminal => "terminal_intention",
         };
-        let theme_name = self.theme_display_name(self.selected_theme_index);
-        let name_key = match theme_name.as_str() {
-            "Phenomenon" => "phenomenon",
-            "Dark" => "dark",
-            "Light" => "light",
-            "Adeberry" => "adeberry",
-            _ => "dark",
+        // Match the preview to the theme's actual brightness rather than its display name. Atlas
+        // ships the Herakles pair, whose names ("Herakles", "Herakles Light") never matched the
+        // inherited name list, so every selection fell through to the dark preview and the light
+        // theme showed a dark screenshot.
+        let name_key = if self.selected_theme_is_light() {
+            "light"
+        } else {
+            "dark"
         };
         let orientation = if vertical { "vertical" } else { "horizontal" };
         // Safety: all combinations are in VISUAL_IMAGE_PATHS.
@@ -657,5 +677,51 @@ impl TypedActionView for ThemePickerSlide {
                 self.next(ctx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::theme_is_light;
+    use pathfinder_color::ColorU;
+    use warp_core::ui::theme::{AnsiColor, AnsiColors, Fill, TerminalColors, WarpTheme};
+
+    fn terminal_colors() -> TerminalColors {
+        let colors = AnsiColors::new(
+            AnsiColor::from_u32(0x000000FF),
+            AnsiColor::from_u32(0xFF0000FF),
+            AnsiColor::from_u32(0x00FF00FF),
+            AnsiColor::from_u32(0xFFFF00FF),
+            AnsiColor::from_u32(0x0000FFFF),
+            AnsiColor::from_u32(0xFF00FFFF),
+            AnsiColor::from_u32(0x00FFFFFF),
+            AnsiColor::from_u32(0xFFFFFFFF),
+        );
+        TerminalColors::new(colors, colors)
+    }
+
+    fn theme_with_background(background: u32, name: &str) -> WarpTheme {
+        WarpTheme::new(
+            Fill::Solid(ColorU::from_u32(background)),
+            ColorU::white(),
+            Fill::Solid(ColorU::from_u32(0x35A9E0FF)),
+            None,
+            None,
+            terminal_colors(),
+            None,
+            Some(name.to_owned()),
+            None,
+        )
+    }
+
+    #[test]
+    fn light_and_dark_are_judged_by_background_not_by_display_name() {
+        // The Herakles pair Atlas ships never matched the inherited "Dark"/"Light" name list, so
+        // a name-based mapping sent both to the dark preview.
+        let dark = theme_with_background(0x03070BFF, "Herakles");
+        let light = theme_with_background(0xF3F6F8FF, "Herakles Light");
+
+        assert!(!theme_is_light(&dark));
+        assert!(theme_is_light(&light));
     }
 }

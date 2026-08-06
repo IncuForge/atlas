@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use compass_core::{
-    decode_available_models, decode_rpc_state, decode_session_stats, CompassCommandInfo,
-    CompassEvent, CompassModelInfo, CompassReader, CompassRpcState, CompassSessionStats,
-    CompassWriter,
+    decode_available_models, decode_available_thinking_levels, decode_rpc_state,
+    decode_session_stats, CompassCommandInfo, CompassEvent, CompassModelInfo, CompassReader,
+    CompassRpcState, CompassSessionStats, CompassWriter,
 };
 use futures::lock::Mutex;
 use pi_rpc::{Command, RequestId, ThinkingLevel};
@@ -60,21 +60,57 @@ pub(crate) struct CompassPackageInfo {
     pub package_type: String,
 }
 
+/// Upper bound on tool records retained per session. Pi sessions can issue thousands of tool
+/// calls, and every record holds the call's full arguments and result.
+const MAX_RETAINED_TOOLS: usize = 256;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompassSessionState {
     pub status: CompassSessionStatus,
     pub assistant_text: String,
     pub thinking_text: String,
     pub tools: HashMap<String, CompassToolState>,
+    /// Insertion order for `tools`, oldest first, used to evict once `MAX_RETAINED_TOOLS` is
+    /// exceeded. Each entry retains the tool's full arguments and result, and the whole state is
+    /// cloned by `live_sessions`, so an unbounded map grows without limit in long sessions.
+    tool_order: VecDeque<String>,
     pub last_error: Option<String>,
     pub available_models: Vec<CompassModelInfo>,
+    /// Pi's authoritative thinking levels for the session's current model, when the installed Pi
+    /// supports `get_available_thinking_levels`. `None` means Compass must fall back to deriving
+    /// them from catalogue metadata. Cleared whenever the model changes.
+    pub available_thinking_levels: Option<Vec<ThinkingLevel>>,
     pub rpc_state: Option<CompassRpcState>,
     pub steering_queue: Vec<String>,
     pub follow_up_queue: Vec<String>,
     pub is_compacting: bool,
+    pub summarization_retry: Option<CompassSummarizationRetry>,
     pub session_stats: Option<CompassSessionStats>,
     pub session_tree: Option<serde_json::Value>,
     pub fork_messages: Vec<(String, String)>,
+}
+
+/// Pi retries compaction and branch-summary requests after transient provider errors. Without
+/// this, a retrying compaction is indistinguishable from a stalled one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CompassSummarizationRetry {
+    pub attempt: Option<u64>,
+    pub max_attempts: Option<u64>,
+    pub error_message: Option<String>,
+}
+
+impl CompassSummarizationRetry {
+    pub(crate) fn describe(&self) -> String {
+        let progress = match (self.attempt, self.max_attempts) {
+            (Some(attempt), Some(max)) => format!("Retrying summarization ({attempt}/{max})"),
+            (Some(attempt), None) => format!("Retrying summarization (attempt {attempt})"),
+            _ => "Retrying summarization".to_owned(),
+        };
+        match &self.error_message {
+            Some(error) if !error.trim().is_empty() => format!("{progress}: {error}"),
+            _ => progress,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -91,12 +127,15 @@ impl Default for CompassSessionState {
             assistant_text: String::new(),
             thinking_text: String::new(),
             tools: HashMap::new(),
+            tool_order: VecDeque::new(),
             last_error: None,
             available_models: Vec::new(),
+            available_thinking_levels: None,
             rpc_state: None,
             steering_queue: Vec::new(),
             follow_up_queue: Vec::new(),
             is_compacting: false,
+            summarization_retry: None,
             session_stats: None,
             session_tree: None,
             fork_messages: Vec::new(),
@@ -110,6 +149,12 @@ struct ManagedCompassSession {
     process: pi_rpc::PiProcess,
     writer: Arc<Mutex<CompassWriter>>,
     reader_task: BackgroundTask,
+    /// Drains Pi's stderr. Pi is spawned with stderr piped, so if nothing reads it the pipe fills
+    /// and Pi blocks on its next write, silently stalling the session. Pipe capacity is far
+    /// smaller on Windows than on Linux or macOS, so an undrained pipe shows up there first.
+    stderr_task: BackgroundTask,
+    /// Bounded tail of Pi's stderr, used to explain an unexpected exit.
+    stderr_tail: Arc<parking_lot::Mutex<String>>,
     state: CompassSessionState,
     response: Option<CompassResponseBridge>,
 }
@@ -597,12 +642,31 @@ impl CompassSessionsModel {
     }
 
     pub(crate) fn refresh_package_catalog(&mut self, ctx: &mut ModelContext<Self>) {
+        self.load_package_catalog(None, ctx);
+    }
+
+    pub(crate) fn search_package_catalog(
+        &mut self,
+        query: String,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.load_package_catalog(
+            (!query.trim().is_empty()).then(|| query.trim().to_owned()),
+            ctx,
+        );
+    }
+
+    fn load_package_catalog(
+        &mut self,
+        query: Option<String>,
+        ctx: &mut ModelContext<Self>,
+    ) {
         if self.package_catalog_loading {
             return;
         }
         self.package_catalog_loading = true;
         self.package_catalog_error = None;
-        ctx.spawn(fetch_pi_package_catalog(), |model, result, ctx| {
+        ctx.spawn(fetch_pi_package_catalog(query), |model, result, ctx| {
             model.package_catalog_loading = false;
             match result {
                 Ok((packages, total)) => {
@@ -1061,6 +1125,45 @@ impl CompassSessionsModel {
             .map(|session| &session.state)
     }
 
+    /// Explains an unexpected Pi exit using the tail of its stderr, which is where Node and Pi
+    /// report the actual cause. Without this the user only sees that the process exited.
+    fn describe_session_exit(&self, conversation_id: AIConversationId) -> String {
+        const BASE: &str = "Pi RPC process exited";
+        let Some(session) = self.sessions.get(&conversation_id) else {
+            return BASE.to_owned();
+        };
+        let tail = session.stderr_tail.lock();
+        let detail = tail
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim();
+        if detail.is_empty() {
+            BASE.to_owned()
+        } else {
+            format!("{BASE}: {detail}")
+        }
+    }
+
+    /// Thinking levels to offer for `conversation_id`, preferring Pi's authoritative answer for
+    /// the session's live model over the globally selected catalogue entry.
+    pub(crate) fn session_thinking_levels(
+        &self,
+        conversation_id: Option<AIConversationId>,
+    ) -> Vec<ThinkingLevel> {
+        let session_levels = conversation_id
+            .and_then(|conversation_id| self.session_state(conversation_id))
+            .map(CompassSessionState::thinking_levels)
+            .unwrap_or_default();
+        if !session_levels.is_empty() {
+            return session_levels;
+        }
+        self.selected_model()
+            .map(CompassModelInfo::supported_thinking_levels)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn live_sessions(&self) -> Vec<CompassLiveSessionInfo> {
         self.sessions
             .iter()
@@ -1124,19 +1227,6 @@ impl CompassSessionsModel {
         );
     }
 
-    pub(crate) fn restart_session(
-        &mut self,
-        conversation_id: AIConversationId,
-        start_fresh: bool,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.remove_session(conversation_id, ctx);
-        if start_fresh {
-            self.session_bindings.remove(&conversation_id.to_string());
-            save_session_bindings(&self.session_bindings_path, &self.session_bindings);
-        }
-    }
-
     pub(crate) fn refresh_session_details(
         &mut self,
         conversation_id: AIConversationId,
@@ -1146,6 +1236,9 @@ impl CompassSessionsModel {
             conversation_id,
             vec![
                 Command::GetState { id: None },
+                // Pi 0.83 and newer answer authoritatively for the session's current model.
+                // Older versions reject this and Compass keeps deriving levels from metadata.
+                Command::GetAvailableThinkingLevels { id: None },
                 Command::GetSessionStats { id: None },
                 Command::GetTree { id: None },
                 Command::GetForkMessages { id: None },
@@ -1182,6 +1275,17 @@ impl CompassSessionsModel {
                     custom_instructions: argument.map(ToOwned::to_owned),
                 }],
                 "Pi context compaction started".to_owned(),
+            ),
+            "new" => (
+                vec![
+                    Command::NewSession {
+                        id: None,
+                        parent_session: None,
+                    },
+                    Command::GetState { id: None },
+                    Command::GetSessionStats { id: None },
+                ],
+                "Starting a new Pi session".to_owned(),
             ),
             "clone" => (
                 vec![Command::Clone { id: None }, Command::GetState { id: None }],
@@ -1389,11 +1493,13 @@ impl CompassSessionsModel {
                 &launch_policy,
             )
             .map_err(|error| error.to_string())?;
-        let (process, writer, reader) = session.into_parts();
+        let (mut process, writer, reader) = session.into_parts();
         let generation = self.next_generation;
         self.next_generation = self.next_generation.saturating_add(1);
         let writer = Arc::new(Mutex::new(writer));
         let reader_task = spawn_reader(conversation_id, generation, reader, ctx);
+        let stderr_tail = Arc::new(parking_lot::Mutex::new(String::new()));
+        let stderr_task = spawn_stderr_drain(process.take_stderr(), stderr_tail.clone(), ctx);
 
         self.sessions.insert(
             conversation_id,
@@ -1403,6 +1509,8 @@ impl CompassSessionsModel {
                 process,
                 writer,
                 reader_task,
+                stderr_task,
+                stderr_tail,
                 state: CompassSessionState::default(),
                 response: None,
             },
@@ -1881,6 +1989,10 @@ impl CompassSessionsModel {
         }
         session.state.status = CompassSessionStatus::Failed;
         session.state.last_error = Some(message.clone());
+        // Pi emits `compaction_end` even when compaction fails or aborts, but a Pi process that
+        // dies mid-compaction never sends it. Clear the indicator here so it cannot latch on.
+        session.state.is_compacting = false;
+        session.state.summarization_retry = None;
         ctx.emit(CompassSessionsEvent::Failed {
             conversation_id,
             message,
@@ -1890,6 +2002,56 @@ impl CompassSessionsModel {
 }
 
 impl CompassSessionState {
+    /// Thinking levels for the session's current model, preferring Pi's own answer and falling
+    /// back to the catalogue-metadata derivation when the installed Pi predates
+    /// `get_available_thinking_levels`.
+    pub(crate) fn thinking_levels(&self) -> Vec<ThinkingLevel> {
+        if let Some(levels) = &self.available_thinking_levels {
+            return levels.clone();
+        }
+        self.rpc_state
+            .as_ref()
+            .and_then(|state| state.model.as_ref())
+            .map(CompassModelInfo::supported_thinking_levels)
+            .unwrap_or_default()
+    }
+
+    /// Inserts or replaces a tool record, evicting the oldest once the retention cap is reached.
+    fn record_tool(&mut self, call_id: &str, tool: CompassToolState) {
+        if self.tools.insert(call_id.to_owned(), tool).is_none() {
+            self.tool_order.push_back(call_id.to_owned());
+            while self.tool_order.len() > MAX_RETAINED_TOOLS {
+                if let Some(evicted) = self.tool_order.pop_front() {
+                    self.tools.remove(&evicted);
+                }
+            }
+        }
+    }
+
+    /// Returns the mutable record for `call_id`, creating a placeholder if Pi sent an update or
+    /// result for a call whose start event was never seen (or has already been evicted).
+    fn tool_entry(&mut self, call_id: &str, name: &str) -> &mut CompassToolState {
+        if !self.tools.contains_key(call_id) {
+            self.record_tool(
+                call_id,
+                CompassToolState {
+                    name: name.to_owned(),
+                    arguments: serde_json::Value::Null,
+                    result: None,
+                    is_error: false,
+                },
+            );
+        }
+        self.tools
+            .entry(call_id.to_owned())
+            .or_insert_with(|| CompassToolState {
+                name: name.to_owned(),
+                arguments: serde_json::Value::Null,
+                result: None,
+                is_error: false,
+            })
+    }
+
     fn apply(&mut self, event: &CompassEvent) {
         match event {
             CompassEvent::CommandResponse(response) if response.success => {
@@ -1905,11 +2067,19 @@ impl CompassSessionState {
                         Ok(state) => self.rpc_state = Some(state),
                         Err(error) => self.last_error = Some(error.to_string()),
                     },
+                    "get_available_thinking_levels" => {
+                        match decode_available_thinking_levels(data) {
+                            Ok(levels) => self.available_thinking_levels = Some(levels),
+                            Err(error) => self.last_error = Some(error.to_string()),
+                        }
+                    }
                     "set_model" => match serde_json::from_value::<CompassModelInfo>(data) {
                         Ok(model) => {
                             if let Some(state) = &mut self.rpc_state {
                                 state.model = Some(model);
                             }
+                            // Levels are model-specific; the cached answer no longer applies.
+                            self.available_thinking_levels = None;
                         }
                         Err(error) => self.last_error = Some(error.to_string()),
                     },
@@ -1945,8 +2115,27 @@ impl CompassSessionState {
                 self.steering_queue.clone_from(steering);
                 self.follow_up_queue.clone_from(follow_up);
             }
-            CompassEvent::CompactionStarted => self.is_compacting = true,
-            CompassEvent::CompactionFinished => self.is_compacting = false,
+            CompassEvent::CompactionStarted => {
+                self.is_compacting = true;
+                self.summarization_retry = None;
+            }
+            CompassEvent::CompactionFinished => {
+                self.is_compacting = false;
+                self.summarization_retry = None;
+            }
+            CompassEvent::SummarizationRetryScheduled {
+                attempt,
+                max_attempts,
+                error_message,
+            } => {
+                self.summarization_retry = Some(CompassSummarizationRetry {
+                    attempt: *attempt,
+                    max_attempts: *max_attempts,
+                    error_message: error_message.clone(),
+                });
+            }
+            CompassEvent::SummarizationRetryAttemptStarted { .. } => {}
+            CompassEvent::SummarizationRetryFinished => self.summarization_retry = None,
             CompassEvent::AgentStarted if self.status != CompassSessionStatus::Failed => {
                 self.status = CompassSessionStatus::Running
             }
@@ -1963,8 +2152,8 @@ impl CompassSessionState {
                 name,
                 arguments,
             } => {
-                self.tools.insert(
-                    call_id.clone(),
+                self.record_tool(
+                    call_id,
                     CompassToolState {
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -1978,15 +2167,7 @@ impl CompassSessionState {
                 name,
                 partial_result,
             } => {
-                let tool = self
-                    .tools
-                    .entry(call_id.clone())
-                    .or_insert_with(|| CompassToolState {
-                        name: name.clone(),
-                        arguments: serde_json::Value::Null,
-                        result: None,
-                        is_error: false,
-                    });
+                let tool = self.tool_entry(call_id, name);
                 tool.result = Some(partial_result.clone());
             }
             CompassEvent::ToolFinished {
@@ -1995,15 +2176,7 @@ impl CompassSessionState {
                 result,
                 is_error,
             } => {
-                let tool = self
-                    .tools
-                    .entry(call_id.clone())
-                    .or_insert_with(|| CompassToolState {
-                        name: name.clone(),
-                        arguments: serde_json::Value::Null,
-                        result: None,
-                        is_error: false,
-                    });
+                let tool = self.tool_entry(call_id, name);
                 tool.result = Some(result.clone());
                 tool.is_error = *is_error;
             }
@@ -2083,9 +2256,18 @@ fn save_session_bindings(path: &Path, bindings: &HashMap<String, CompassSessionB
     }
 }
 
-async fn fetch_pi_package_catalog() -> Result<(Vec<CompassPackageInfo>, Option<usize>), String> {
+async fn fetch_pi_package_catalog(
+    query: Option<String>,
+) -> Result<(Vec<CompassPackageInfo>, Option<usize>), String> {
+    let url = query.map_or_else(
+        || "https://pi.dev/packages?sort=downloads".to_owned(),
+        |query| {
+            let query: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+            format!("https://pi.dev/packages?name={query}&sort=downloads")
+        },
+    );
     let response = http_client::Client::new()
-        .get("https://pi.dev/packages?sort=downloads")
+        .get(url)
         .send()
         .await
         .map_err(|error| format!("Could not reach pi.dev: {error}"))?;
@@ -2203,6 +2385,49 @@ fn decode_html(value: &str) -> String {
         .into_owned()
 }
 
+/// Longest stderr tail retained per session, in bytes.
+const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// Continuously drains Pi's stderr, keeping a bounded tail for diagnostics.
+///
+/// Draining is not optional. Pi is spawned with stderr piped, and an unread pipe fills at the OS
+/// buffer limit, at which point Pi blocks on its next stderr write and stops serving stdout. The
+/// session then goes silent with no error, which reads as a spontaneous disconnect.
+fn spawn_stderr_drain(
+    stderr: Option<pi_rpc::ChildStderr>,
+    tail: Arc<parking_lot::Mutex<String>>,
+    ctx: &mut ModelContext<CompassSessionsModel>,
+) -> BackgroundTask {
+    ctx.background_executor().spawn(async move {
+        let Some(mut stderr) = stderr else {
+            return;
+        };
+        let mut buffer = [0_u8; 4 * 1024];
+        loop {
+            match futures_lite::io::AsyncReadExt::read(&mut stderr, &mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(bytes_read) => {
+                    let chunk = String::from_utf8_lossy(&buffer[..bytes_read]);
+                    for line in chunk.lines().filter(|line| !line.trim().is_empty()) {
+                        log::debug!("Pi stderr: {line}");
+                    }
+                    let mut tail = tail.lock();
+                    tail.push_str(&chunk);
+                    if tail.len() > MAX_STDERR_TAIL_BYTES {
+                        // Keep the most recent output, trimmed to a character boundary.
+                        let cut = tail.len() - MAX_STDERR_TAIL_BYTES;
+                        let cut = (cut..tail.len())
+                            .find(|index| tail.is_char_boundary(*index))
+                            .unwrap_or(tail.len());
+                        let trimmed = tail[cut..].to_owned();
+                        *tail = trimmed;
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn spawn_reader(
     conversation_id: AIConversationId,
     generation: u64,
@@ -2227,12 +2452,8 @@ fn spawn_reader(
                 Ok(None) => {
                     let _ = spawner
                         .spawn(move |model, ctx| {
-                            model.fail_session(
-                                conversation_id,
-                                generation,
-                                "Pi RPC process exited".to_owned(),
-                                ctx,
-                            );
+                            let message = model.describe_session_exit(conversation_id);
+                            model.fail_session(conversation_id, generation, message, ctx);
                         })
                         .await;
                     break;

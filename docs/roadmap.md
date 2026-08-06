@@ -20,7 +20,7 @@ This roadmap describes the direction of the Atlas integration rather than commit
 - Atlas workspaces can retain the Pi session file and working directory needed to resume a Compass conversation.
 - The Context Usage indicator follows Pi's current session context estimate.
 - Compass exposes Pi's native follow-up queue, compaction events, session tree, branch points, and clone/fork operations without rewriting Pi session files.
-- The slash menu merges all 22 documented Pi built-ins with Pi's live extension, skill, and prompt-template command inventory.
+- The slash menu combines Pi's live extension, skill, and prompt-template command inventory with the 11 built-ins that have faithful JSON-RPC or native desktop equivalents; TUI-only commands are identified explicitly instead of being sent as prompts.
 - Portable Pi extension UI notifications, selections, confirmations, and editor-text updates are bridged into Atlas.
 - Snippets provides a global, autosaved Markdown scratchpad outside project directories.
 - Third-party CLI agents remain available as separate terminal integrations.

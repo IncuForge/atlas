@@ -5,8 +5,96 @@ use super::{
     assistant_error, assistant_text, load_model_sets, load_session_bindings,
     parse_pi_package_catalog, resumable_session_file, save_model_sets, save_session_bindings,
     CompassModelSet, CompassModelSetsFile, CompassScopedModel, CompassSessionBinding,
-    CompassSessionState, CompassSessionStatus,
+    CompassSessionState, CompassSessionStatus, MAX_RETAINED_TOOLS,
 };
+
+#[test]
+fn tool_records_stay_bounded_and_keep_the_most_recent_calls() {
+    let mut state = CompassSessionState::default();
+    let total = MAX_RETAINED_TOOLS + 50;
+    for index in 0..total {
+        state.apply(&CompassEvent::ToolStarted {
+            call_id: format!("call-{index}"),
+            name: "bash".to_owned(),
+            arguments: json!({ "command": "pwd" }),
+        });
+        state.apply(&CompassEvent::ToolFinished {
+            call_id: format!("call-{index}"),
+            name: "bash".to_owned(),
+            result: json!({ "content": "x".repeat(1024) }),
+            is_error: false,
+        });
+    }
+
+    assert_eq!(state.tools.len(), MAX_RETAINED_TOOLS);
+    // The oldest calls are evicted and the newest are retained.
+    assert!(!state.tools.contains_key("call-0"));
+    assert!(state.tools.contains_key(&format!("call-{}", total - 1)));
+}
+
+#[test]
+fn a_result_for_an_evicted_call_does_not_grow_the_map_past_the_cap() {
+    let mut state = CompassSessionState::default();
+    for index in 0..MAX_RETAINED_TOOLS + 10 {
+        state.apply(&CompassEvent::ToolStarted {
+            call_id: format!("call-{index}"),
+            name: "bash".to_owned(),
+            arguments: json!({}),
+        });
+    }
+    // Pi reports a result for a call that has already been evicted.
+    state.apply(&CompassEvent::ToolFinished {
+        call_id: "call-0".to_owned(),
+        name: "bash".to_owned(),
+        result: json!({ "content": "late" }),
+        is_error: false,
+    });
+
+    assert_eq!(state.tools.len(), MAX_RETAINED_TOOLS);
+}
+
+#[test]
+fn compaction_finishing_clears_the_indicator_and_any_pending_retry() {
+    let mut state = CompassSessionState::default();
+    state.apply(&CompassEvent::CompactionStarted);
+    state.apply(&CompassEvent::SummarizationRetryScheduled {
+        attempt: Some(2),
+        max_attempts: Some(3),
+        error_message: Some("529 overloaded_error".to_owned()),
+    });
+    assert!(state.is_compacting);
+    let retry = state
+        .summarization_retry
+        .as_ref()
+        .expect("a scheduled retry is reported");
+    assert_eq!(retry.describe(), "Retrying summarization (2/3): 529 overloaded_error");
+
+    // Pi emits `compaction_end` even when compaction fails, but a Pi process that dies
+    // mid-compaction never sends it.
+    state.apply(&CompassEvent::CompactionFinished);
+    assert!(!state.is_compacting);
+    assert!(state.summarization_retry.is_none());
+}
+
+#[test]
+fn a_summarization_retry_loop_clears_when_it_finishes() {
+    let mut state = CompassSessionState::default();
+    state.apply(&CompassEvent::CompactionStarted);
+    state.apply(&CompassEvent::SummarizationRetryScheduled {
+        attempt: Some(1),
+        max_attempts: Some(3),
+        error_message: None,
+    });
+    state.apply(&CompassEvent::SummarizationRetryAttemptStarted {
+        source: Some("compaction".to_owned()),
+    });
+    assert!(state.summarization_retry.is_some());
+
+    state.apply(&CompassEvent::SummarizationRetryFinished);
+    assert!(state.summarization_retry.is_none());
+    // The retry loop finishing is not the compaction finishing.
+    assert!(state.is_compacting);
+}
 
 #[test]
 fn session_state_accumulates_text_and_tool_updates() {

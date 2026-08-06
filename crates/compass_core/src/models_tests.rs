@@ -2,7 +2,10 @@ use serde_json::json;
 
 use pi_rpc::ThinkingLevel;
 
-use super::{CompassModelInfo, decode_available_models, decode_rpc_state, decode_session_stats};
+use super::{
+    CompassModelInfo, decode_available_models, decode_available_thinking_levels, decode_rpc_state,
+    decode_session_stats,
+};
 
 #[test]
 fn decodes_pi_model_catalog_and_preserves_unknown_fields() {
@@ -135,4 +138,38 @@ fn exposes_lm_studio_reasoning_as_an_on_off_control() {
         model.clamp_thinking_level(ThinkingLevel::Medium),
         Some(ThinkingLevel::High)
     );
+}
+
+#[test]
+fn decodes_pi_authoritative_thinking_levels() {
+    let levels = decode_available_thinking_levels(json!({
+        "levels": ["off", "minimal", "low", "medium", "high"]
+    }))
+    .unwrap();
+
+    assert_eq!(
+        levels,
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Minimal,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ]
+    );
+}
+
+#[test]
+fn a_model_without_reasoning_reports_only_off() {
+    let levels = decode_available_thinking_levels(json!({ "levels": ["off"] })).unwrap();
+
+    assert_eq!(levels, vec![ThinkingLevel::Off]);
+}
+
+#[test]
+fn a_thinking_level_added_by_a_newer_pi_is_skipped_rather_than_failing() {
+    let levels =
+        decode_available_thinking_levels(json!({ "levels": ["off", "ludicrous", "high"] })).unwrap();
+
+    assert_eq!(levels, vec![ThinkingLevel::Off, ThinkingLevel::High]);
 }

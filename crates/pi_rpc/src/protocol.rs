@@ -185,6 +185,12 @@ pub enum Command {
         id: Option<RequestId>,
         level: ThinkingLevel,
     },
+    /// Pi 0.83 and newer. Older versions reply with an unknown-command error, in which case
+    /// Compass falls back to deriving levels from the model catalogue metadata.
+    GetAvailableThinkingLevels {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+    },
     CycleThinkingLevel {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<RequestId>,

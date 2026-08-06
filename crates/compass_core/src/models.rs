@@ -126,12 +126,31 @@ struct AvailableModelsData {
 }
 
 #[derive(Deserialize)]
+struct AvailableThinkingLevelsData {
+    levels: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct CommandsData {
     commands: Vec<CompassCommandInfo>,
 }
 
 pub fn decode_available_models(data: Value) -> Result<Vec<CompassModelInfo>, serde_json::Error> {
     serde_json::from_value::<AvailableModelsData>(data).map(|data| data.models)
+}
+
+/// Decodes Pi's authoritative thinking-level list for the session's current model. Levels Atlas
+/// does not model are skipped rather than failing the whole response, so a newer Pi that adds a
+/// level does not blank the control.
+pub fn decode_available_thinking_levels(
+    data: Value,
+) -> Result<Vec<ThinkingLevel>, serde_json::Error> {
+    serde_json::from_value::<AvailableThinkingLevelsData>(data).map(|data| {
+        data.levels
+            .iter()
+            .filter_map(|level| level.parse::<ThinkingLevel>().ok())
+            .collect()
+    })
 }
 
 pub fn decode_rpc_state(data: Value) -> Result<CompassRpcState, serde_json::Error> {

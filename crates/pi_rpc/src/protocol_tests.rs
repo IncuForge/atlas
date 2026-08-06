@@ -49,6 +49,10 @@ fn model_and_thinking_commands_use_documented_field_names() {
         serde_json::to_value(thinking).unwrap(),
         json!({"type": "set_thinking_level", "level": "xhigh"})
     );
+    assert_eq!(
+        serde_json::to_value(Command::GetAvailableThinkingLevels { id: None }).unwrap(),
+        json!({"type": "get_available_thinking_levels"})
+    );
 }
 
 #[test]

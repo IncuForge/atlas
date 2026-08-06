@@ -1617,7 +1617,7 @@ impl AISettingsPageView {
                         model.refresh_commands(ctx);
                         model.refresh_package_catalog(ctx);
                     });
-                    widgets.push(Box::new(CompassPackagesWidget::new()));
+                    widgets.push(Box::new(CompassPackagesWidget::new(ctx)));
                 }
             }
             Some(AISubpage::WebSearch) => {

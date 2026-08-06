@@ -11,7 +11,9 @@ use warpui::{AppContext, Element, SingletonEntity, ViewContext, ViewHandle};
 
 use crate::appearance::Appearance;
 use crate::compass::CompassSessionsModel;
-use crate::editor::{EditorView, SingleLineEditorOptions, TextColors, TextOptions};
+use crate::editor::{
+    EditorView, Event as EditorEvent, SingleLineEditorOptions, TextColors, TextOptions,
+};
 use crate::ui_components::icons::Icon;
 
 use super::ai_page::{AISettingsPageAction, AISettingsPageView};
@@ -20,6 +22,25 @@ use super::settings_page::{
 };
 
 const PI_PACKAGES_URL: &str = "https://pi.dev/packages";
+
+// Spacing scale for the Compass settings pages. Sibling settings code names its spacing
+// (`agent_providers_widget::FIELD_LABEL_MARGIN_TOP`, `ai_page::PER_AGENT_SECTION_MARGIN_TOP`)
+// rather than repeating literals. These pages had accumulated three different top margins for the
+// same card role, which is what made the density read as uneven next to the native pages.
+/// Gap between a label and the control it describes.
+const SPACE_TIGHT: f32 = 4.;
+/// Gap between stacked controls inside one card.
+const SPACE_INLINE: f32 = 8.;
+/// Gap above every card, whatever its variant.
+const CARD_GAP: f32 = 12.;
+/// Inner padding shared by all cards.
+const CARD_PADDING: f32 = 14.;
+/// Corner radius shared by all cards.
+const CARD_RADIUS: f32 = 8.;
+/// Space above a section heading, separating it from the section before it.
+const SECTION_MARGIN_TOP: f32 = 20.;
+/// Space below a section heading, before its first card.
+const SECTION_MARGIN_BOTTOM: f32 = 8.;
 
 fn search_editor(
     placeholder: &str,
@@ -402,13 +423,29 @@ impl SettingsWidget for CompassSessionsWidget {
 pub(super) struct CompassPackagesWidget {
     marketplace_button: RefCell<MouseStateHandle>,
     install_buttons: RefCell<HashMap<String, MouseStateHandle>>,
+    search_editor: ViewHandle<EditorView>,
 }
 
 impl CompassPackagesWidget {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(ctx: &mut ViewContext<AISettingsPageView>) -> Self {
+        let search_editor = search_editor(
+            "Search packages by name, description, author, or type",
+            false,
+            ctx,
+        );
+        ctx.subscribe_to_view(&search_editor, |_, editor, event, ctx| match event {
+            EditorEvent::Edited(_) => ctx.notify(),
+            EditorEvent::Enter => {
+                let query = editor.as_ref(ctx).buffer_text(ctx);
+                CompassSessionsModel::handle(ctx)
+                    .update(ctx, |model, ctx| model.search_package_catalog(query, ctx));
+            }
+            _ => {}
+        });
         Self {
             marketplace_button: RefCell::new(MouseStateHandle::default()),
             install_buttons: RefCell::new(HashMap::new()),
+            search_editor,
         }
     }
 
@@ -435,6 +472,23 @@ impl SettingsWidget for CompassPackagesWidget {
         app: &AppContext,
     ) -> Box<dyn Element> {
         let model = CompassSessionsModel::as_ref(app);
+        let query = self
+            .search_editor
+            .as_ref(app)
+            .buffer_text(app)
+            .trim()
+            .to_lowercase();
+        let packages = model
+            .package_catalog()
+            .iter()
+            .filter(|package| {
+                query.is_empty()
+                    || package.name.to_lowercase().contains(&query)
+                    || package.description.to_lowercase().contains(&query)
+                    || package.author.to_lowercase().contains(&query)
+                    || package.package_type.to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
         let marketplace_button = appearance
             .ui_builder()
             .button(
@@ -464,14 +518,41 @@ impl SettingsWidget for CompassPackagesWidget {
             ))
             .with_child(section_title("Live package catalog", appearance))
             .with_child(muted(
-                format!(
-                    "Showing Pi's first {} of {} packages, in the site's Most downloads order. Review source before installing: extensions execute with your user permissions.",
-                    model.package_catalog().len(),
-                    model
-                        .package_catalog_total()
-                        .map(|total| total.to_string())
-                        .unwrap_or_else(|| "…".to_owned())
-                ),
+                if query.is_empty() {
+                    format!(
+                        "Showing Pi's first {} of {} packages in the site's Most downloads order. Type to filter these results, or press Enter to search the full pi.dev catalog. Review source before installing: extensions execute with your user permissions.",
+                        model.package_catalog().len(),
+                        model
+                            .package_catalog_total()
+                            .map(|total| total.to_string())
+                            .unwrap_or_else(|| "…".to_owned())
+                    )
+                } else {
+                    format!(
+                        "Showing {} matching packages from the loaded pi.dev results. Press Enter to search the full catalog for this term.",
+                        packages.len()
+                    )
+                },
+                appearance,
+            ))
+            // Inputs on this page sit inside a card rather than directly on the page background,
+            // so the search field gets the same treatment as the search and MCP forms below.
+            .with_child(card(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Container::new(
+                            Icon::Search
+                                .to_warpui_icon(appearance.theme().disabled_ui_text_color())
+                                .finish(),
+                        )
+                        .with_margin_right(10.)
+                        .finish(),
+                    )
+                    .with_child(
+                        Expanded::new(1., ChildView::new(&self.search_editor).finish()).finish(),
+                    )
+                    .finish(),
                 appearance,
             ));
 
@@ -493,7 +574,17 @@ impl SettingsWidget for CompassPackagesWidget {
             ));
         }
 
-        for package in model.package_catalog() {
+        if !query.is_empty() && packages.is_empty() && !model.package_catalog_loading() {
+            column.add_child(status_card(
+                Icon::Search,
+                "No matching packages",
+                "Try a package name, author, capability, or contribution type.",
+                false,
+                appearance,
+            ));
+        }
+
+        for package in packages {
             let source = format!("npm:{}", package.name);
             let mut install_button = appearance
                 .ui_builder()
@@ -870,16 +961,16 @@ impl SettingsWidget for CompassWebSearchWidget {
                                     )
                                     .finish(),
                             )
-                            .with_margin_top(12.)
+                            .with_margin_top(CARD_GAP)
                             .finish(),
                         )
                         .finish(),
                 )
                 .with_background(appearance.theme().surface_1())
-                .with_uniform_padding(14.)
+                .with_uniform_padding(CARD_PADDING)
                 .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-                .with_margin_top(14.)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(CARD_RADIUS)))
+                .with_margin_top(CARD_GAP)
                 .finish(),
             );
         if let Some(message) = model.package_message() {
@@ -888,21 +979,35 @@ impl SettingsWidget for CompassWebSearchWidget {
         column = column
             .with_child(section_title("Set up search", appearance))
             .with_child(card(
-                Flex::column()
-                    .with_child(body("Configure here or run /search-setup in Pi", appearance))
-                    .with_child(muted(
-                        "Compass writes the same global Pi search.json used by the extension. Leave an existing credential blank to keep it unchanged; ALL_CAPS environment-variable names and !shell commands are supported.",
-                        appearance,
-                    ))
+                Flex::row()
                     .with_child(
-                        Container::new(body("Verify with /search-status, then run /reload", appearance))
-                            .with_margin_top(10.)
-                            .finish(),
+                        Expanded::new(
+                            1.,
+                            Flex::column()
+                                .with_child(body(
+                                    "Configure here or run /search-setup in Pi",
+                                    appearance,
+                                ))
+                                .with_child(muted(
+                                    "Compass writes the same global Pi search.json used by the extension. Leave an existing credential blank to keep it unchanged; ALL_CAPS environment-variable names and !shell commands are supported.",
+                                    appearance,
+                                ))
+                                .with_child(
+                                    Container::new(body(
+                                        "Verify with /search-status, then run /reload",
+                                        appearance,
+                                    ))
+                                    .with_margin_top(SPACE_INLINE)
+                                    .finish(),
+                                )
+                                .with_child(muted(
+                                    "Pi reports which providers are active and reloads the extension without restarting.",
+                                    appearance,
+                                ))
+                                .finish(),
+                        )
+                        .finish(),
                     )
-                    .with_child(muted(
-                        "Pi reports which providers are active and reloads the extension without restarting.",
-                        appearance,
-                    ))
                     .finish(),
                 appearance,
             ))
@@ -981,7 +1086,7 @@ impl SettingsWidget for CompassWebSearchWidget {
             if let Some(editor) = &row.credential {
                 content.add_child(
                     Container::new(ChildView::new(editor).finish())
-                        .with_margin_top(10.)
+                        .with_margin_top(SPACE_INLINE)
                         .finish(),
                 );
                 if config.credential_configured {
@@ -1174,17 +1279,17 @@ impl SettingsWidget for CompassMcpWidget {
                     .with_child(ChildView::new(&self.server_name).finish())
                     .with_child(
                         Container::new(ChildView::new(&self.command).finish())
-                            .with_margin_top(8.)
+                            .with_margin_top(SPACE_INLINE)
                             .finish(),
                     )
                     .with_child(
                         Container::new(ChildView::new(&self.args).finish())
-                            .with_margin_top(8.)
+                            .with_margin_top(SPACE_INLINE)
                             .finish(),
                     )
                     .with_child(
                         Container::new(ChildView::new(&self.url).finish())
-                            .with_margin_top(8.)
+                            .with_margin_top(SPACE_INLINE)
                             .finish(),
                     )
                     .with_child(
@@ -1353,10 +1458,10 @@ fn feature_card(
     }
     Container::new(row.finish())
         .with_background(appearance.theme().surface_1())
-        .with_uniform_padding(14.)
+        .with_uniform_padding(CARD_PADDING)
         .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-        .with_margin_top(14.)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(CARD_RADIUS)))
+        .with_margin_top(CARD_GAP)
         .finish()
 }
 
@@ -1394,7 +1499,7 @@ fn status_card(
                     .with_child(body(title, appearance))
                     .with_child(
                         Container::new(muted(description, appearance))
-                            .with_margin_top(4.)
+                            .with_margin_top(SPACE_TIGHT)
                             .finish(),
                     )
                     .finish(),
@@ -1405,20 +1510,20 @@ fn status_card(
         .finish();
     Container::new(row)
         .with_background(appearance.theme().surface_1())
-        .with_uniform_padding(14.)
+        .with_uniform_padding(CARD_PADDING)
         .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-        .with_margin_top(12.)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(CARD_RADIUS)))
+        .with_margin_top(CARD_GAP)
         .finish()
 }
 
 fn card(child: Box<dyn Element>, appearance: &Appearance) -> Box<dyn Element> {
     Container::new(child)
         .with_background(appearance.theme().surface_1())
-        .with_uniform_padding(14.)
+        .with_uniform_padding(CARD_PADDING)
         .with_border(Border::all(1.).with_border_fill(appearance.theme().outline()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-        .with_margin_top(10.)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(CARD_RADIUS)))
+        .with_margin_top(CARD_GAP)
         .finish()
 }
 
@@ -1464,8 +1569,8 @@ fn status_pill(
 
 fn section_title(message: impl Into<String>, appearance: &Appearance) -> Box<dyn Element> {
     Container::new(render_sub_sub_header(appearance, message.into(), None))
-        .with_margin_top(20.)
-        .with_margin_bottom(8.)
+        .with_margin_top(SECTION_MARGIN_TOP)
+        .with_margin_bottom(SECTION_MARGIN_BOTTOM)
         .finish()
 }
 

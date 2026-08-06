@@ -57,18 +57,8 @@ pub(crate) struct PiBuiltinCommand {
 
 pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
     PiBuiltinCommand {
-        name: "settings",
-        description: "Open Compass settings",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
         name: "model",
         description: "Select the Pi model for this conversation",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "scoped-models",
-        description: "Configure the models used for Pi model cycling",
         accepts_argument: false,
     },
     PiBuiltinCommand {
@@ -80,11 +70,6 @@ pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
         name: "import",
         description: "Import and resume a Pi JSONL session",
         accepts_argument: true,
-    },
-    PiBuiltinCommand {
-        name: "share",
-        description: "Share the current session through Pi",
-        accepts_argument: false,
     },
     PiBuiltinCommand {
         name: "copy",
@@ -102,16 +87,6 @@ pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
         accepts_argument: false,
     },
     PiBuiltinCommand {
-        name: "changelog",
-        description: "Open Pi's version history",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "hotkeys",
-        description: "Open Atlas keyboard shortcuts",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
         name: "fork",
         description: "Fork the Pi session from an earlier message",
         accepts_argument: false,
@@ -120,26 +95,6 @@ pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
         name: "clone",
         description: "Clone the current Pi session branch",
         accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "tree",
-        description: "Open the Pi session tree",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "trust",
-        description: "Configure Pi project trust",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "login",
-        description: "Configure a Pi provider",
-        accepts_argument: true,
-    },
-    PiBuiltinCommand {
-        name: "logout",
-        description: "Remove Pi provider credentials",
-        accepts_argument: true,
     },
     PiBuiltinCommand {
         name: "new",
@@ -156,16 +111,22 @@ pub(crate) const PI_BUILTIN_COMMANDS: &[PiBuiltinCommand] = &[
         description: "Resume a saved Pi session",
         accepts_argument: false,
     },
-    PiBuiltinCommand {
-        name: "reload",
-        description: "Reload Pi extensions, skills, prompts, themes, and context",
-        accepts_argument: false,
-    },
-    PiBuiltinCommand {
-        name: "quit",
-        description: "Quit Atlas",
-        accepts_argument: false,
-    },
+];
+
+/// Pi handles these inside its interactive TUI, but deliberately does not expose them through
+/// `get_commands` or execute them when they are sent as RPC prompts.
+const PI_TUI_ONLY_COMMANDS: &[&str] = &[
+    "settings",
+    "scoped-models",
+    "share",
+    "changelog",
+    "hotkeys",
+    "tree",
+    "trust",
+    "login",
+    "logout",
+    "reload",
+    "quit",
 ];
 
 #[derive(Debug, Clone)]
@@ -519,15 +480,9 @@ impl Input {
         };
 
         match command.name {
-            "settings" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
-                crate::settings_view::SettingsSection::WarpAgent,
-            )),
             "model" => self.open_model_selector(ctx),
-            "scoped-models" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
-                crate::settings_view::SettingsSection::AgentModelSets,
-            )),
-            "resume" | "session" | "tree" => {
-                ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
+            "resume" | "session" | "fork" => {
+                ctx.emit(Event::OpenSettings(
                     crate::settings_view::SettingsSection::AgentSessions,
                 ));
                 if let Some(conversation_id) = conversation_id {
@@ -536,28 +491,6 @@ impl Input {
                     });
                 }
             }
-            "login" | "logout" => {
-                ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
-                    crate::settings_view::SettingsSection::AgentProviders,
-                ));
-                toast(
-                    "API credentials can be managed here; Pi subscription and OAuth sign-in flows still require Pi's interactive terminal UI",
-                    false,
-                    ctx,
-                );
-            }
-            "trust" => toast(
-                "Pi's project-trust picker is interactive-only and is not exposed by JSON-RPC; run /trust in Pi's terminal UI, then reload Compass",
-                true,
-                ctx,
-            ),
-            "hotkeys" => ctx.dispatch_typed_action(&WorkspaceAction::ShowSettingsPage(
-                crate::settings_view::SettingsSection::Keybindings,
-            )),
-            "changelog" => ctx.open_url(
-                "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/CHANGELOG.md",
-            ),
-            "quit" => ctx.dispatch_typed_action(&WorkspaceAction::TerminateApp),
             "copy" => {
                 let Some(conversation_id) = conversation_id else {
                     require_conversation(ctx);
@@ -574,25 +507,7 @@ impl Input {
                 ctx.clipboard().write(ClipboardContent::plain_text(text));
                 toast("Copied the last Pi response", false, ctx);
             }
-            "new" | "reload" => {
-                let Some(conversation_id) = conversation_id else {
-                    require_conversation(ctx);
-                    return true;
-                };
-                CompassSessionsModel::handle(ctx).update(ctx, |model, ctx| {
-                    model.restart_session(conversation_id, command.name == "new", ctx);
-                });
-                toast(
-                    if command.name == "new" {
-                        "The next prompt will start a new Pi session"
-                    } else {
-                        "Pi resources will reload before the next prompt"
-                    },
-                    false,
-                    ctx,
-                );
-            }
-            "name" | "compact" | "clone" | "export" | "import" | "fork" => {
+            "name" | "compact" | "clone" | "export" | "import" | "new" => {
                 let Some(conversation_id) = conversation_id else {
                     require_conversation(ctx);
                     return true;
@@ -605,14 +520,25 @@ impl Input {
                     Err(message) => toast(message, true, ctx),
                 }
             }
-            "share" => toast(
-                "Pi sharing requires its interactive GitHub authorization flow and is not available through JSON-RPC yet",
-                true,
-                ctx,
-            ),
             _ => return false,
         }
 
+        self.clear_buffer_and_reset_undo_stack(ctx);
+        true
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "compass_pi"))]
+    fn reject_pi_tui_only_command(&mut self, name: &str, ctx: &mut ViewContext<Self>) -> bool {
+        let window_id = ctx.window_id();
+        ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+            stack.add_ephemeral_toast(
+                DismissibleToast::error(format!(
+                    "/{name} is an interactive Pi terminal command and is not available through JSON-RPC"
+                )),
+                window_id,
+                ctx,
+            );
+        });
         self.clear_buffer_and_reset_undo_stack(ctx);
         true
     }
@@ -1199,6 +1125,9 @@ impl Input {
                 {
                     return self.execute_pi_builtin_command(command, argument, ctx);
                 }
+                if PI_TUI_ONLY_COMMANDS.contains(&name) {
+                    return self.reject_pi_tui_only_command(name, ctx);
+                }
             }
             return false;
         }
@@ -1275,6 +1204,9 @@ impl Input {
                     .copied()
                 {
                     return self.execute_pi_builtin_command(command, argument, ctx);
+                }
+                if PI_TUI_ONLY_COMMANDS.contains(&name) {
+                    return self.reject_pi_tui_only_command(name, ctx);
                 }
             }
             return false;

@@ -634,6 +634,10 @@ const BOOKMARK_MIN_GAP: f32 = 4.;
 /// Height of a bookmark indicator
 const BOOKMARK_INDICATOR_HEIGHT: f32 = 4.;
 
+/// Alpha of the Atlas watermark behind the agent conversation. Kept low so conversation text
+/// stays legible over it, including on themes that render a background image behind the terminal.
+const AGENT_WATERMARK_OPACITY: f32 = 0.015;
+
 const BRACKETED_PASTE_PREFIX: &str = "\x1b[200~";
 const BRACKETED_PASTE_SUFFIX: &str = "\x1b[201~";
 
@@ -24739,7 +24743,7 @@ impl View for TerminalView {
                                 .theme()
                                 .sub_text_color(appearance.theme().background()),
                         )
-                        .with_opacity(0.025)
+                        .with_opacity(AGENT_WATERMARK_OPACITY)
                         .finish(),
                     )
                     .with_width(144.)
